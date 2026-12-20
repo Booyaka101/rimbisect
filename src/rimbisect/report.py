@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__
-from .modlist import LoadOrder, folder_mtime
+from .modlist import LoadOrder, OrderFix, folder_mtime
 from .search import CRASHED_AGAIN
 from .signature import Criterion, ErrorGroup
 from .trial import CRASH, FAIL, PASS, UNRESOLVED, Trial
@@ -67,6 +67,7 @@ def trial_record(trial: Trial) -> dict:
         "gameTicks": trial.ticks,
         "notLoaded": trial.not_loaded,
         "closedWindows": trial.closed,
+        "suspectPackageIds": trial.suspect_package_ids,
         "excerpt": trial.excerpt or None,
         "log": trial.log,
         "modList": trial.mods,
@@ -77,6 +78,7 @@ def build(*, status: str, run_dir: Path, game, config_path: Path, order: LoadOrd
           criterion: Criterion | None, trials: list[Trial], searched: int = 0,
           causes: list[set[str]] | None = None, base_fails: bool = False, flaky: list[dict] | None = None,
           changed: list[str] | None = None, changed_since: str | None = None,
+          suspects: list[str] | None = None, order_fixes: list[OrderFix] | None = None,
           errors: list[ErrorGroup] | None = None, crash_is_fail: bool = False, settle: float | None = None,
           save: str | None = None, warnings: list[str]) -> dict:
     causes = [[pid for pid in order.order if pid in group] for group in causes or []]
@@ -141,6 +143,18 @@ def build(*, status: str, run_dir: Path, game, config_path: Path, order: LoadOrd
         "criterion": criterion.describe() if criterion else None,
         "changedMods": [order.spelling.get(p, p) for p in changed] if changed else None,
         "changedSince": changed_since if changed else None,
+        "suspects": [order.spelling.get(p, p) for p in suspects] if suspects else [],
+        "orderFixes": [
+            {
+                "failingOrder": order.written(fix.failing_order),
+                "passingOrder": order.written(fix.passing_order),
+                "rules": [{"mod": order.spelling.get(m, m), "loadAfter": order.spelling.get(a, a)}
+                          for m, a in fix.rules],
+                "xml": fix.xml,
+                "trials": fix.trials,
+            }
+            for fix in order_fixes or []
+        ],
         "culprits": [dict(describe_mod(order, pid, game.short_version), cause=number)
                      for number, group in enumerate(causes, 1) for pid in group],
         "fixedModsConfig": str(fixed_path) if fixed_path else None,
@@ -196,6 +210,12 @@ def render_text(report: dict) -> str:
     if report["fixedModsConfig"]:
         out += ["", f"Your mod list without {_count(len(report['removedFromFixed']), 'mod')}:",
                 f"  {report['fixedModsConfig']}"]
+    for fix in report.get("orderFixes") or []:
+        out += ["", "LOAD ORDER FIX  (reordering avoids the error without removing mods)",
+                f"  failing order: {' -> '.join(fix['failingOrder'])}",
+                f"  passing order: {' -> '.join(fix['passingOrder'])}"]
+        for line in fix["xml"].splitlines():
+            out.append(f"  {line}")
     for note in report["notes"]:
         out.append(f"note: {note}")
 

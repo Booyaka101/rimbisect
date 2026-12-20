@@ -27,8 +27,10 @@ def say(line):
     log.flush()
 
 
-def emit(kind, text=None):
+def emit(kind, text=None, suspect_package_ids=None):
     event = {"event": kind} if text is None else {"event": kind, "text": text}
+    if suspect_package_ids:
+        event["suspect_package_ids"] = suspect_package_ids
     events.write(json.dumps(event) + "\n")
     events.flush()
 
@@ -82,6 +84,10 @@ if scenario in ("pass", "log_reset", "settings", "paused"):
     sys.exit(0)
 if scenario == "error":
     emit("error", "Could not resolve cross-reference to Verse.ThingDef named Widget_12 (wanter=thingDef)")
+elif scenario == "harmony_blame":
+    emit("error", "Unrelated startup warning", ["author.unrelated"])
+    emit("error", "Could not resolve cross-reference to Verse.ThingDef named Widget_12 (wanter=thingDef)",
+         ["Author.Culprit", "author.secondary"])
 elif scenario == "logline":
     say("XML error: <rimbisectNoSuchField>1</rimbisectNoSuchField> doesn't correspond to any field")
 elif scenario == "exit":
