@@ -20,8 +20,17 @@ from pathlib import Path
 from . import __version__, report, resume
 from .errors import UserError
 from .install import EXE_NAMES, Game, default_config_dir, find_game, process_running
-from .modlist import PROBE_FOLDER, LoadOrder, ModsConfig, folder_mtime, read_mods_config, scan_mods
-from .search import Inconclusive, Search, run_answered
+from .modlist import (
+    PROBE_FOLDER,
+    LoadOrder,
+    ModsConfig,
+    OrderFix,
+    debug_load_order,
+    folder_mtime,
+    read_mods_config,
+    scan_mods,
+)
+from .search import Inconclusive, Search, load_priors, rank_suspects, run_answered
 from .signature import Criterion, ErrorGroup, group_errors
 from .trial import CRASH, FAIL, PASS, UNRESOLVED, GameLauncher, Trial, install_probe, remove_probe
 
@@ -386,6 +395,7 @@ def cmd_bisect(args, resumed: tuple[Path, dict] | None = None) -> int:
         raise UserError("--pick chooses from the errors of the full list; leave it out with --match, "
                         "--match-text or --slower-than")
     _since(args)
+    priors = load_priors(args.priors) if getattr(args, "priors", None) is not None else None
     save = None if resumed else _save_file(args)
     log(f"rimbisect {__version__}: {len(setup.order.order)} active mods, {len(candidates)} to search")
     if resumed is None:
@@ -407,6 +417,8 @@ def cmd_bisect(args, resumed: tuple[Path, dict] | None = None) -> int:
                   crash_is_fail=args.crash_is_fail, settle=args.settle, changed_since=changed_since,
                   save=args.save)
     search: Search | None = None
+    suspects: list[str] = []
+    order_fixes: list[OrderFix] = []
     with _session(setup.game, launcher):
         try:
             baseline = _baseline(journal, setup, criterion, args)
@@ -423,6 +435,15 @@ def cmd_bisect(args, resumed: tuple[Path, dict] | None = None) -> int:
                 _finish(run_dir, report.NOT_REPRODUCED)
                 return 1
             criterion = hunted
+            error_texts = [text for text, _ in baseline.errors if criterion.error_matches(text)]
+            if not error_texts and baseline.excerpt:
+                error_texts = [baseline.excerpt]
+            suspects = rank_suspects(
+                candidates,
+                probe_suspects=baseline.suspects_for(criterion),
+                priors=priors,
+                error_texts=error_texts,
+            )
             steps = math.ceil(math.log2(len(candidates))) if len(candidates) > 1 else 0
             # Offsets measured with acceptance/simulate.py at 64, 200 and 400 mods.
 
@@ -432,13 +453,32 @@ def cmd_bisect(args, resumed: tuple[Path, dict] | None = None) -> int:
 
             progress(f"the full list took {baseline.duration:.0f}s; expect about {steps + 3} more trials "
                      f"for a single culprit, {2 * steps + 6} for two mods that only fail together")
+            if suspects:
+                preview = ", ".join(setup.order.written(suspects[:5]))
+                progress(f"prioritizing {len(suspects)} ranked suspect(s) first: {preview}")
             search = Search(setup.order, journal, criterion, keep, repeats=args.repeats,
                             crash_is_fail=args.crash_is_fail, log=progress)
             search.record(candidates, True)
-            causes = search.locate_all(candidates, changed)
+            causes = search.locate_all(candidates, changed, suspects=suspects)
+            if getattr(args, "check_order", False) and causes:
+                def fails_order(mods_list: list[str]) -> bool:
+                    outcomes: list[bool] = []
+                    while len(outcomes) < max(1, args.repeats) and not any(outcomes):
+                        trial = run_answered(journal, mods_list, "load order swap", criterion,
+                                             args.crash_is_fail, progress)
+                        progress(trial.line())
+                        outcomes.append(trial.outcome == FAIL or (args.crash_is_fail and trial.outcome == CRASH))
+                    return any(outcomes)
+
+                for group in causes:
+                    if 2 <= len(group) <= 4:
+                        fix = debug_load_order(setup.order, group, fails_order, keep=keep)
+                        if fix is not None:
+                            order_fixes.append(fix)
         except KeyboardInterrupt:
             log("interrupted; the game has been closed. `rimbisect resume` goes on from here.")
             _emit(report.build(status=report.INTERRUPTED, criterion=criterion, changed=changed,
+                               suspects=suspects, order_fixes=order_fixes,
                                causes=search.groups if search else None,
                                flaky=search.flaky if search else None, **fields), run_dir, args.json)
             return 130
@@ -446,13 +486,15 @@ def cmd_bisect(args, resumed: tuple[Path, dict] | None = None) -> int:
             log(f"stopping: {exc}")
             setup.warnings.append(f"{exc}. {exc.advice}")
             _emit(report.build(status=report.INCONCLUSIVE, criterion=criterion, changed=changed,
+                               suspects=suspects, order_fixes=order_fixes,
                                causes=search.groups if search else None,
                                flaky=search.flaky if search else None, **fields), run_dir, args.json)
             _finish(run_dir, report.INCONCLUSIVE)
             return 1
     status = report.FOUND if causes else report.BASE_GAME_FAILS
     _emit(report.build(status=status, criterion=criterion, causes=causes, base_fails=search.base_fails,
-                       flaky=search.flaky, changed=changed, **fields), run_dir, args.json)
+                       flaky=search.flaky, changed=changed, suspects=suspects,
+                       order_fixes=order_fixes, **fields), run_dir, args.json)
     _finish(run_dir, status)
     return 0 if causes else 1
 
@@ -620,6 +662,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="run a passing list up to N times before trusting it, for errors that come and go")
     bisect.add_argument("--crash-is-fail", action="store_true",
                         help="count a crash, an early exit or a map that fails to generate as the error")
+    bisect.add_argument("--priors", type=Path, metavar="JSON",
+                        help="def-owner and patch-target priors JSON exported by `rimpatch --export-priors`")
+    bisect.add_argument("--check-order", action="store_true",
+                        help="for multi-mod causes of 2 to 4 mods, test load-order swaps and emit minimal loadAfter XML")
     bisect.set_defaults(func=cmd_bisect)
 
     what = "run the full list once and, if it gets through, save it as the last good one"

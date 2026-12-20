@@ -349,6 +349,8 @@ and `bisect` these:
 | `--ignore-last-good` | Don't try the mods changed since the last good run first |
 | `--repeats N` | Run a passing list up to N times, for errors that come and go |
 | `--crash-is-fail` | Count a crash, early exit or failed map as the problem |
+| `--priors JSON` | Def-owner and patch-target priors JSON exported by `rimpatch --export-priors` |
+| `--check-order` | For multi-mod causes of 2 to 4 mods, test load-order swaps and emit minimal `<loadAfter>` XML |
 
 `resume` goes on with the game, mod list and options the run started with, and takes
 these:
@@ -382,16 +384,19 @@ when interrupted.
   their own folder every time the game starts.
 - Settings of mods that keep them outside `Config` (other than HugsLib) are not copied,
   so those mods run with their defaults.
-- A problem that depends on load order, rather than on which mods are present, is only
-  found as the set of mods involved. rimbisect does not try other orders.
+- For a multi-mod cause of 2 to 4 mods, `--check-order` tests topological load-order
+  swaps and emits minimal `<loadAfter>` XML rules when reordering avoids the error;
+  without `--check-order` rimbisect keeps the player's load order unchanged.
 - RimWorld has to be closed while it runs, and the machine is busy the whole time.
 
 ## See also
 
 [rimsave-xray](https://github.com/Booyaka101/rimsave-xray) looks inside a save
 file instead of the running game: where the bytes are, per section, per mod and
-per component, read-only, with a ranked fix list. rimbisect finds the mod
-behind an error; rimsave-xray shows what your save is carrying.
+per component, read-only, with a ranked fix list.
+[rimpatch](https://github.com/Booyaka101/rimpatch) checks `PatchOperation` XML
+files without launching RimWorld and exports `--export-priors` graphs that
+`rimbisect --priors` can use to prioritize suspect mods ahead of binary halving.
 
 ## License
 

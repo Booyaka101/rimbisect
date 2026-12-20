@@ -1,10 +1,12 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -47,6 +49,16 @@ namespace RimbisectProbe
         private static readonly FieldInfo LogCount =
             typeof(Log).GetField("messageCount", BindingFlags.NonPublic | BindingFlags.Static);
 
+        // Matches Unity ("Namespace.Type:Method (args)" or "Namespace.Type.Method (args)")
+        // and .NET ("  at Namespace.Type.Method (...)") stack frames, including Harmony dynamic wrappers.
+        private static readonly Regex FramePattern = new Regex(
+            @"(?:^|\bat\s+)(?:\(wrapper[^\)]*\)\s+)?([A-Za-z_][A-Za-z0-9_.`+]*)(?:[:.])([A-Za-z_.][A-Za-z0-9_<>`]*)\s*\(",
+            RegexOptions.Compiled);
+        private static readonly Regex DynamicPatchSuffix = new Regex(@"_Patch\d+$", RegexOptions.Compiled);
+        private static readonly string[] PatchBucketNames = { "Prefixes", "Postfixes", "Transpilers", "Finalizers" };
+        private static MethodInfo harmonyGetPatchInfo;
+        private static bool harmonyLookupDone;
+
         // Titles of the dialogs the game shows when it abandons map generation or loading.
         private static readonly string[] GiveUpTitleKeys =
         {
@@ -72,7 +84,7 @@ namespace RimbisectProbe
                 {
                     if (message.type == LogMessageType.Error)
                     {
-                        Emit("error", message.text, message.repeats);
+                        Emit("error", message.text, message.repeats, BlameStackTrace(message.text));
                     }
                 }
             }
@@ -239,15 +251,348 @@ namespace RimbisectProbe
             }
             if (type == LogType.Exception)
             {
-                Emit("error", condition + "\n" + stackTrace, 1);
+                string combined = string.IsNullOrEmpty(stackTrace) ? condition : condition + "\n" + stackTrace;
+                Emit("error", combined, 1, BlameStackTrace(combined));
             }
             else if (type == LogType.Error || type == LogType.Assert)
             {
-                Emit("error", condition, 1);
+                IList<string> suspects = string.IsNullOrEmpty(stackTrace) ? null : BlameStackTrace(stackTrace);
+                Emit("error", condition, 1, suspects);
+            }
+        }
+
+        private static MethodInfo FindHarmonyGetPatchInfo()
+        {
+            if (harmonyGetPatchInfo != null || harmonyLookupDone)
+            {
+                return harmonyGetPatchInfo;
+            }
+            try
+            {
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    Type harmonyType = asm.GetType("HarmonyLib.Harmony", false)
+                        ?? asm.GetType("Harmony.HarmonyInstance", false);
+                    if (harmonyType == null)
+                    {
+                        continue;
+                    }
+                    MethodInfo method = harmonyType.GetMethod(
+                        "GetPatchInfo",
+                        BindingFlags.Public | BindingFlags.Static,
+                        null,
+                        new[] { typeof(MethodBase) },
+                        null);
+                    if (method != null)
+                    {
+                        harmonyGetPatchInfo = method;
+                        harmonyLookupDone = true;
+                        return method;
+                    }
+                }
+                if (staticsDone)
+                {
+                    harmonyLookupDone = true;
+                }
+            }
+            catch (Exception)
+            {
+                // Harmony is optional; never let reflection failure break error logging.
+            }
+            return harmonyGetPatchInfo;
+        }
+
+        private static void BuildModMaps(
+            out Dictionary<Assembly, string> assemblyToMod,
+            out HashSet<string> activeNonOfficial)
+        {
+            assemblyToMod = new Dictionary<Assembly, string>();
+            activeNonOfficial = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                IReadOnlyList<ModContentPack> running = LoadedModManager.RunningModsListForReading;
+                if (running == null)
+                {
+                    return;
+                }
+                foreach (ModContentPack mod in running)
+                {
+                    if (mod == null || mod.IsOfficialMod)
+                    {
+                        continue;
+                    }
+                    string pid = (mod.PackageId ?? string.Empty).Trim().ToLowerInvariant();
+                    if (string.IsNullOrEmpty(pid) || pid == "rimbisect.probe")
+                    {
+                        continue;
+                    }
+                    activeNonOfficial.Add(pid);
+                    if (mod.assemblies?.loadedAssemblies == null)
+                    {
+                        continue;
+                    }
+                    foreach (Assembly asm in mod.assemblies.loadedAssemblies)
+                    {
+                        if (asm != null && !assemblyToMod.ContainsKey(asm))
+                        {
+                            assemblyToMod[asm] = pid;
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Mod list may not be populated during earliest startup exceptions.
+            }
+        }
+
+        private const string MonoModPrefix = "MonoMod.Utils.DynamicMethodDefinition.";
+
+        private static Type ResolveType(string rawTypeName, Assembly[] assemblies)
+        {
+            if (string.IsNullOrEmpty(rawTypeName))
+            {
+                return null;
+            }
+            string candidate = rawTypeName.StartsWith(MonoModPrefix, StringComparison.Ordinal)
+                ? rawTypeName.Substring(MonoModPrefix.Length)
+                : rawTypeName;
+            foreach (Assembly asm in assemblies)
+            {
+                Type direct = asm.GetType(candidate, false);
+                if (direct != null)
+                {
+                    return direct;
+                }
+            }
+            // Legacy Harmony dynamic wrappers repeat the declaring type:
+            // "Verse.Thing.Verse.Thing.Tick_Patch2" -> candidate is "Verse.Thing.Verse.Thing".
+            int half = candidate.Length / 2;
+            if (candidate.Length >= 3 && candidate.Length % 2 == 1 && candidate[half] == '.')
+            {
+                string left = candidate.Substring(0, half);
+                if (string.Equals(left, candidate.Substring(half + 1), StringComparison.Ordinal))
+                {
+                    foreach (Assembly asm in assemblies)
+                    {
+                        Type unwrapped = asm.GetType(left, false);
+                        if (unwrapped != null)
+                        {
+                            return unwrapped;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void RecordSuspect(
+            Dictionary<string, int> scores,
+            Dictionary<string, int> firstSeen,
+            string packageId,
+            int weight,
+            int frameIndex)
+        {
+            if (string.IsNullOrEmpty(packageId))
+            {
+                return;
+            }
+            string key = packageId.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(key) || key == "rimbisect.probe" || key.StartsWith("ludeon.rimworld", StringComparison.Ordinal))
+            {
+                return;
+            }
+            int current;
+            scores.TryGetValue(key, out current);
+            scores[key] = current + weight;
+            if (!firstSeen.ContainsKey(key))
+            {
+                firstSeen[key] = frameIndex;
+            }
+        }
+
+        private static string ResolvePatchPackageId(
+            object patch,
+            Dictionary<Assembly, string> assemblyToMod,
+            HashSet<string> activeNonOfficial)
+        {
+            if (patch == null)
+            {
+                return null;
+            }
+            Type patchType = patch.GetType();
+            MethodInfo patchMethod = patchType.GetProperty("PatchMethod")?.GetValue(patch, null) as MethodInfo
+                ?? patchType.GetField("patch")?.GetValue(patch) as MethodInfo;
+            if (patchMethod?.DeclaringType != null)
+            {
+                string byAssembly;
+                if (assemblyToMod.TryGetValue(patchMethod.DeclaringType.Assembly, out byAssembly))
+                {
+                    return byAssembly;
+                }
+            }
+            string owner = patchType.GetProperty("owner")?.GetValue(patch, null) as string
+                ?? patchType.GetField("owner")?.GetValue(patch) as string;
+            if (!string.IsNullOrEmpty(owner))
+            {
+                string lowered = owner.Trim().ToLowerInvariant();
+                if (activeNonOfficial.Contains(lowered))
+                {
+                    return lowered;
+                }
+            }
+            return null;
+        }
+
+        private static void BlameHarmonyMethod(
+            MethodInfo getPatchInfo,
+            MethodBase method,
+            int frameWeight,
+            int frameIndex,
+            Dictionary<Assembly, string> assemblyToMod,
+            HashSet<string> activeNonOfficial,
+            Dictionary<string, int> scores,
+            Dictionary<string, int> firstSeen)
+        {
+            object patchInfo;
+            try
+            {
+                patchInfo = getPatchInfo.Invoke(null, new object[] { method });
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            if (patchInfo == null)
+            {
+                return;
+            }
+            Type infoType = patchInfo.GetType();
+            var creditedThisMethod = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string bucketName in PatchBucketNames)
+            {
+                IEnumerable bucket = infoType.GetProperty(bucketName)?.GetValue(patchInfo, null) as IEnumerable
+                    ?? infoType.GetField(bucketName)?.GetValue(patchInfo) as IEnumerable;
+                if (bucket == null)
+                {
+                    continue;
+                }
+                int multiplier = bucketName == "Transpilers" || bucketName == "Prefixes" ? 3 : 2;
+                foreach (object patch in bucket)
+                {
+                    string pid = ResolvePatchPackageId(patch, assemblyToMod, activeNonOfficial);
+                    if (pid != null)
+                    {
+                        RecordSuspect(scores, firstSeen, pid, frameWeight * multiplier, frameIndex);
+                        creditedThisMethod.Add(pid);
+                    }
+                }
+            }
+            IEnumerable owners = infoType.GetProperty("Owners")?.GetValue(patchInfo, null) as IEnumerable;
+            if (owners != null)
+            {
+                foreach (object item in owners)
+                {
+                    string owner = item as string;
+                    if (string.IsNullOrEmpty(owner))
+                    {
+                        continue;
+                    }
+                    string lowered = owner.Trim().ToLowerInvariant();
+                    if (activeNonOfficial.Contains(lowered) && !creditedThisMethod.Contains(lowered))
+                    {
+                        RecordSuspect(scores, firstSeen, lowered, frameWeight * 2, frameIndex);
+                    }
+                }
+            }
+        }
+
+        private static IList<string> BlameStackTrace(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+            try
+            {
+                Dictionary<Assembly, string> assemblyToMod;
+                HashSet<string> activeNonOfficial;
+                BuildModMaps(out assemblyToMod, out activeNonOfficial);
+                if (assemblyToMod.Count == 0 && activeNonOfficial.Count == 0)
+                {
+                    return null;
+                }
+                MethodInfo getPatchInfo = FindHarmonyGetPatchInfo();
+                Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                var scores = new Dictionary<string, int>(StringComparer.Ordinal);
+                var firstSeen = new Dictionary<string, int>(StringComparer.Ordinal);
+                var seenMethods = new HashSet<MethodBase>();
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic
+                    | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+                string[] lines = text.Split('\n');
+                int frameIndex = 0;
+                foreach (string rawLine in lines)
+                {
+                    if (frameIndex >= 64)
+                    {
+                        break;
+                    }
+                    Match match = FramePattern.Match(rawLine.Trim());
+                    if (!match.Success)
+                    {
+                        continue;
+                    }
+                    string rawTypeName = match.Groups[1].Value;
+                    string cleanMethod = DynamicPatchSuffix.Replace(match.Groups[2].Value, string.Empty);
+                    int frameWeight = Math.Max(1, 20 - frameIndex);
+                    Type type = ResolveType(rawTypeName, assemblies);
+                    if (type != null)
+                    {
+                        string directMod;
+                        if (assemblyToMod.TryGetValue(type.Assembly, out directMod))
+                        {
+                            RecordSuspect(scores, firstSeen, directMod, frameWeight * 3, frameIndex);
+                        }
+                        if (getPatchInfo != null && !string.IsNullOrEmpty(cleanMethod))
+                        {
+                            IEnumerable<MethodBase> candidates = cleanMethod == ".ctor" || cleanMethod == ".cctor"
+                                ? type.GetConstructors(flags).Cast<MethodBase>().Where(c => c.Name == cleanMethod)
+                                : type.GetMethods(flags).Cast<MethodBase>().Where(m => m.Name == cleanMethod);
+                            foreach (MethodBase candidate in candidates)
+                            {
+                                if (seenMethods.Add(candidate))
+                                {
+                                    BlameHarmonyMethod(getPatchInfo, candidate, frameWeight, frameIndex,
+                                        assemblyToMod, activeNonOfficial, scores, firstSeen);
+                                }
+                            }
+                        }
+                    }
+                    frameIndex++;
+                }
+                if (scores.Count == 0)
+                {
+                    return null;
+                }
+                return scores.Keys
+                    .OrderByDescending(k => scores[k])
+                    .ThenBy(k => firstSeen[k])
+                    .ThenBy(k => k, StringComparer.Ordinal)
+                    .ToList();
+            }
+            catch (Exception)
+            {
+                return null;
             }
         }
 
         public static void Emit(string kind, string text, int repeats)
+        {
+            Emit(kind, text, repeats, null);
+        }
+
+        public static void Emit(string kind, string text, int repeats, IList<string> suspectPackageIds)
         {
             if (!Active)
             {
@@ -262,6 +607,19 @@ namespace RimbisectProbe
             if (repeats > 1)
             {
                 line.Append(",\"repeats\":").Append(repeats);
+            }
+            if (suspectPackageIds != null && suspectPackageIds.Count > 0)
+            {
+                line.Append(",\"suspect_package_ids\":[");
+                for (int i = 0; i < suspectPackageIds.Count; i++)
+                {
+                    if (i > 0)
+                    {
+                        line.Append(',');
+                    }
+                    AppendJsonString(line, suspectPackageIds[i]);
+                }
+                line.Append(']');
             }
             line.Append("}\n");
             lock (Gate)

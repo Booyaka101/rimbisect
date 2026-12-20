@@ -18,7 +18,7 @@ from typing import Protocol
 from .errors import UserError
 from .install import Game, default_player_log
 from .modlist import PROBE_FOLDER, PROBE_ID, ModsConfig
-from .signature import Criterion
+from .signature import Criterion, signature_of
 
 PASS, FAIL, CRASH, UNRESOLVED = "PASS", "FAIL", "CRASH", "UNRESOLVED"
 DONE_LINE = "RIMBISECT_DONE"
@@ -70,10 +70,32 @@ class Trial:
     ticks: int | None = None  # game ticks the map ran before the probe quit
     not_loaded: list[str] = field(default_factory=list)
     closed: list[str] = field(default_factory=list)  # windows the probe closed to unpause the game
+    suspect_package_ids: list[str] = field(default_factory=list)
+    error_suspects: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def mod_count(self) -> int:
         return sum(m != PROBE_ID for m in self.mods)
+
+    def suspects_for(self, criterion: Criterion | None) -> list[str]:
+        """Ranked suspect packageIds for the errors matching criterion (or all recorded suspects)."""
+        if criterion is None:
+            return list(self.suspect_package_ids)
+        ranked: list[str] = []
+        seen: set[str] = set()
+        if criterion.signature and criterion.signature in self.error_suspects:
+            for pid in self.error_suspects[criterion.signature]:
+                if pid not in seen:
+                    seen.add(pid)
+                    ranked.append(pid)
+        for text, _repeats in self.errors:
+            if not criterion.error_matches(text):
+                continue
+            for pid in self.error_suspects.get(signature_of(text), ()):
+                if pid not in seen:
+                    seen.add(pid)
+                    ranked.append(pid)
+        return ranked if ranked else list(self.suspect_package_ids)
 
     def line(self) -> str:
         return (f"trial {self.number:>3}  {self.label:<22} {self.mod_count:>4} mods  "
@@ -389,8 +411,21 @@ class GameLauncher:
                     if kind == "error":
                         text = str(event.get("text", ""))
                         trial.errors.append((text, int(event.get("repeats", 1))))
-                        if criterion is not None and trial.outcome != FAIL and criterion.error_matches(text):
-                            trial.outcome, trial.excerpt = FAIL, _clip(text)
+                        event_suspects = _parse_suspects(event.get("suspect_package_ids"))
+                        if event_suspects:
+                            sig = signature_of(text)
+                            bucket = trial.error_suspects.setdefault(sig, [])
+                            for pid in event_suspects:
+                                if pid not in bucket:
+                                    bucket.append(pid)
+                                if criterion is None and pid not in trial.suspect_package_ids:
+                                    trial.suspect_package_ids.append(pid)
+                        if criterion is not None and criterion.error_matches(text):
+                            for pid in event_suspects:
+                                if pid not in trial.suspect_package_ids:
+                                    trial.suspect_package_ids.append(pid)
+                            if trial.outcome != FAIL:
+                                trial.outcome, trial.excerpt = FAIL, _clip(text)
                     elif kind == "started":
                         loaded = True
                         if "text" in event:
@@ -495,6 +530,18 @@ def _parse_event(raw: str) -> dict | None:
     except ValueError:
         return None
     return event if isinstance(event, dict) else None
+
+
+def _parse_suspects(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            pid = item.strip().lower()
+            if pid and pid != PROBE_ID and pid not in out:
+                out.append(pid)
+    return out
 
 
 def _untouched_since(path: Path, moment: float) -> bool:

@@ -17,7 +17,7 @@ from .trial import UNRESOLVED, Launcher, Trial
 
 RUN_FILE = "run.json"
 TRIALS_FILE = "trials.jsonl"
-PATH_OPTIONS = ("game", "config", "workdir")
+PATH_OPTIONS = ("game", "config", "workdir", "priors")
 
 
 class StaleRun(UserError):

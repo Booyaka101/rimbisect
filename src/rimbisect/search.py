@@ -19,14 +19,129 @@ on in what is left.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
-from .modlist import LoadOrder
+from .errors import UserError
+from .modlist import STEAM_POSTFIX, LoadOrder
 from .signature import Criterion
 from .trial import CRASH, FAIL, PASS, UNRESOLVED, Launcher, Trial
 
 
 CRASHED_AGAIN = "crashed, again"
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{2,}")
+
+
+def load_priors(path: Path) -> dict:
+    """Load and validate a rimpatch --export-priors JSON file (schema_version 1)."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise UserError(f"--priors {path}: could not read file ({exc})") from exc
+    except ValueError as exc:
+        raise UserError(f"--priors {path}: invalid JSON ({exc})") from exc
+    if not isinstance(raw, dict):
+        raise UserError(f"--priors {path}: expected a JSON object")
+    version = raw.get("schema_version", 1)
+    if version != 1:
+        raise UserError(f"--priors {path}: unsupported schema_version {version!r} (expected 1)")
+    return raw
+
+
+def rank_suspects(
+    candidates: Iterable[str],
+    *,
+    probe_suspects: Iterable[str] = (),
+    priors: dict | None = None,
+    error_texts: Iterable[str] = (),
+) -> list[str]:
+    """Combine Harmony stack-frame suspects and optional rimpatch priors into a ranked,
+    deduplicated list of candidate packageIds."""
+    cand_list = list(candidates)
+    cand_set = set(cand_list)
+    if not cand_set:
+        return []
+
+    by_base: dict[str, list[str]] = {}
+    for pid in cand_list:
+        by_base.setdefault(pid, []).append(pid)
+        base = pid.removesuffix(STEAM_POSTFIX)
+        if base != pid:
+            by_base.setdefault(base, []).append(pid)
+
+    ranked: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw_pid: object) -> None:
+        if not isinstance(raw_pid, str):
+            return
+        key = raw_pid.strip().lower()
+        if not key:
+            return
+        for matched in by_base.get(key, ()):
+            if matched in cand_set and matched not in seen:
+                seen.add(matched)
+                ranked.append(matched)
+
+    # Tier 1: live Harmony / exception stack-frame blame from the probe.
+    for pid in probe_suspects:
+        add(pid)
+
+    if not priors:
+        return ranked
+
+    # Tier 2: defs mentioned in the failing error text matched against rimpatch def_patchers / def_owners.
+    def_patchers = priors.get("def_patchers") if isinstance(priors.get("def_patchers"), dict) else {}
+    def_owners = priors.get("def_owners") if isinstance(priors.get("def_owners"), dict) else {}
+    if (def_patchers or def_owners) and error_texts:
+        tokens: set[str] = set()
+        for text in error_texts:
+            if text:
+                tokens.update(_TOKEN_RE.findall(text))
+        def_scores: dict[str, int] = {}
+        first_seen: dict[str, int] = {}
+        order_counter = 0
+        for mapping, weight in ((def_patchers, 3), (def_owners, 2)):
+            for def_name in sorted(tokens & mapping.keys()):
+                owners = mapping.get(def_name)
+                if not isinstance(owners, list):
+                    continue
+                for owner in owners:
+                    if not isinstance(owner, str):
+                        continue
+                    key = owner.strip().lower()
+                    if key not in by_base:
+                        continue
+                    def_scores[key] = def_scores.get(key, 0) + weight
+                    if key not in first_seen:
+                        first_seen[key] = order_counter
+                        order_counter += 1
+        for key in sorted(def_scores, key=lambda k: (-def_scores[k], first_seen[k], k)):
+            add(key)
+
+    # Tier 3: pre-ranked static suspects, finding counts, and duplicate-def owners from rimpatch.
+    static_suspects = priors.get("suspect_package_ids")
+    if isinstance(static_suspects, list):
+        for pid in static_suspects:
+            add(pid)
+    finding_counts = priors.get("finding_counts")
+    if isinstance(finding_counts, dict):
+        ordered_findings = sorted(
+            ((k, v) for k, v in finding_counts.items() if isinstance(k, str) and isinstance(v, (int, float)) and v > 0),
+            key=lambda kv: (-kv[1], kv[0].lower()),
+        )
+        for pid, _count in ordered_findings:
+            add(pid)
+    dup_defs = priors.get("duplicate_defs")
+    if isinstance(dup_defs, list):
+        for entry in dup_defs:
+            if isinstance(entry, dict) and isinstance(entry.get("owners"), list):
+                for pid in entry["owners"]:
+                    add(pid)
+
+    return ranked
 
 
 class _Unconfirmed(Exception):
@@ -214,7 +329,49 @@ class Search:
             return self.find(pulled, fixed)
         return {pid}
 
-    def locate(self, candidates: list[str], changed: list[str] | None = None) -> set[str]:
+    def _try_suspects(self, candidates: list[str], suspects: Iterable[str] | None) -> set[str] | None:
+        """Probe top ranked suspect subsets before blind binary halving.
+
+        Returns a failing subset (narrowed through find()) if a suspect prefix reproduces
+        the error, or None to fall back to binary halving over candidates.
+        """
+        if not suspects or len(candidates) <= 1:
+            return None
+        cand_set = set(candidates)
+        ranked: list[str] = []
+        seen: set[str] = set()
+        for pid in suspects:
+            if pid in cand_set and pid not in seen:
+                seen.add(pid)
+                ranked.append(pid)
+        if not ranked:
+            return None
+
+        probe_sizes: list[int] = [1]
+        if len(ranked) > 1:
+            k4 = min(len(ranked), 4)
+            if k4 < len(candidates) and k4 not in probe_sizes:
+                probe_sizes.append(k4)
+        if len(ranked) > 4:
+            k8 = min(len(ranked), 8)
+            if k8 < len(candidates) // 2 and k8 not in probe_sizes:
+                probe_sizes.append(k8)
+
+        for k in probe_sizes:
+            prefix = ranked[:k]
+            label = "top suspect" if k == 1 else f"top {k} suspects"
+            if self.fails(prefix, label):
+                prefix_set = set(prefix)
+                ordered_prefix = [pid for pid in candidates if pid in prefix_set]
+                return self.find(ordered_prefix)
+        return None
+
+    def locate(
+        self,
+        candidates: list[str],
+        changed: list[str] | None = None,
+        suspects: Iterable[str] | None = None,
+    ) -> set[str]:
         """Culprits among candidates; an empty set means the base list alone fails."""
         found: set[str] | None = None
         if changed:
@@ -227,7 +384,9 @@ class Search:
             if without:
                 self.log(f"the error reproduces without the {len(recent)} changed mods; searching the rest")
                 self._start_from(unchanged)
-                found = self.find(unchanged) if unchanged else set()
+                found = self._try_suspects(unchanged, suspects) if unchanged else set()
+                if found is None:
+                    found = self.find(unchanged) if unchanged else set()
             self.excluded -= removed
             # With the changed mods allowed again, one of them can come back in as an
             # alternative dependency of an unchanged mod; then the split does not hold.
@@ -236,6 +395,8 @@ class Search:
                 found = self.find(recent, set(unchanged))
                 if unchanged and not self.fails(found, "changed mods alone"):
                     found |= self.find(unchanged, found)
+        if found is None:
+            found = self._try_suspects(candidates, suspects)
         if found is None:
             found = self.find(candidates) if candidates else set()
         if not self.saw_pass and self.fails(set(), "base game only"):
@@ -251,12 +412,18 @@ class Search:
                                self._flaky_advice())
         return found
 
-    def locate_all(self, candidates: list[str], changed: list[str] | None = None) -> list[set[str]]:
+    def locate_all(
+        self,
+        candidates: list[str],
+        changed: list[str] | None = None,
+        suspects: Iterable[str] | None = None,
+    ) -> list[set[str]]:
         """Every independent cause among candidates, as one set of culprits each. When the
         kept mods alone fail, base_fails is set and the causes found before that are returned."""
         groups = self.groups
+        suspect_list = list(suspects) if suspects else None
         while True:
-            found = self.locate(candidates, changed)
+            found = self.locate(candidates, changed, suspects=suspect_list)
             if not found:
                 self.base_fails = True
                 return groups

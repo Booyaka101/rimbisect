@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import heapq
 import os
+from collections import deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -235,9 +238,186 @@ class LoadOrder:
         keep = self.closure(ids, excluded)
         return [pid for pid in self.order if pid in keep] + [PROBE_ID]
 
+    def reordered_trial_list(self, ids, subset_order: list[str], excluded=frozenset()) -> list[str]:
+        """Like trial_list(ids, excluded), reordering only the mods named in subset_order."""
+        base = self.trial_list(ids, excluded)
+        subset_set = set(subset_order)
+        ordered_subset = [pid for pid in subset_order if pid in subset_set and pid in set(base[:-1])]
+        positions = [i for i, pid in enumerate(base[:-1]) if pid in subset_set]
+        if len(positions) != len(ordered_subset):
+            return base
+        result = list(base)
+        for idx, pid in zip(positions, ordered_subset):
+            result[idx] = pid
+        return result
+
     def written(self, ids: list[str]) -> list[str]:
         return [self.spelling.get(pid, pid) for pid in ids]
 
     def fixed_config(self, remove) -> str:
         gone = {entry.lower() for entry in self.written(remove)}
         return self.config.to_xml([entry for entry in self.config.active if entry.lower() not in gone])
+
+
+@dataclass(frozen=True)
+class OrderFix:
+    """Minimal loadAfter rules that turn an order-dependent failing subset into a passing order."""
+
+    failing_order: list[str]
+    passing_order: list[str]
+    rules: list[tuple[str, str]]  # (mod, load_after_mod)
+    xml: str
+    trials: int
+
+
+def apply_load_after(base_order: list[str], rules: Iterable[tuple[str, str]]) -> list[str] | None:
+    """Apply (mod, after_mod) loadAfter constraints to base_order, keeping items as close to
+    base_order as possible. Returns None if the constraints form a cycle."""
+    index = {pid: i for i, pid in enumerate(base_order)}
+    succ: dict[str, set[str]] = {pid: set() for pid in base_order}
+    indegree: dict[str, int] = {pid: 0 for pid in base_order}
+    for mod, after_mod in rules:
+        if mod not in index or after_mod not in index or mod == after_mod:
+            continue
+        if mod not in succ[after_mod]:
+            succ[after_mod].add(mod)
+            indegree[mod] += 1
+    ready: list[tuple[int, str]] = [(index[pid], pid) for pid in base_order if indegree[pid] == 0]
+    heapq.heapify(ready)
+    result: list[str] = []
+    while ready:
+        _, current = heapq.heappop(ready)
+        result.append(current)
+        for nxt in succ[current]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                heapq.heappush(ready, (index[nxt], nxt))
+    return result if len(result) == len(base_order) else None
+
+
+def format_load_after_xml(rules: Iterable[tuple[str, str]], spelling: dict[str, str] | None = None) -> str:
+    """Render minimal About.xml <loadAfter> snippets grouped by target mod."""
+    spell = spelling or {}
+    grouped: dict[str, list[str]] = {}
+    for mod, after_mod in rules:
+        targets = grouped.setdefault(mod, [])
+        if after_mod not in targets:
+            targets.append(after_mod)
+    blocks: list[str] = []
+    for mod in sorted(grouped):
+        mod_label = spell.get(mod, mod)
+        items = "".join(f"  <li>{escape(spell.get(dep, dep))}</li>\n" for dep in grouped[mod])
+        blocks.append(f"<!-- About/About.xml for {mod_label} -->\n<loadAfter>\n{items}</loadAfter>")
+    return "\n".join(blocks)
+
+
+def _internal_dep_edges(order: LoadOrder, subset: list[str]) -> set[tuple[str, str]]:
+    """Hard dependency pairs (mod, required_dep) strictly inside subset."""
+    subset_set = set(subset)
+    edges: set[tuple[str, str]] = set()
+    for pid in subset:
+        mod = order.mods.get(pid)
+        if mod is None:
+            continue
+        for dep in mod.dependencies:
+            providers = order.providers(dep)
+            # Only enforce when every active provider of this dependency is inside subset.
+            if providers and set(providers) <= subset_set and len(providers) == 1 and providers[0] != pid:
+                edges.add((pid, providers[0]))
+    return edges
+
+
+def _respects_edges(perm: tuple[str, ...], edges: set[tuple[str, str]]) -> bool:
+    pos = {pid: i for i, pid in enumerate(perm)}
+    return all(pos[dep] < pos[mod] for mod, dep in edges if mod in pos and dep in pos)
+
+
+def debug_load_order(
+    order: LoadOrder,
+    subset: Iterable[str],
+    fails_order: Callable[[list[str]], bool],
+    *,
+    keep: Iterable[str] = (),
+    excluded=frozenset(),
+    max_subset: int = 4,
+) -> OrderFix | None:
+    """Topological swap delta-debugger on failing subsets |S| <= max_subset.
+
+    Searches permutations of subset by ascending Kendall tau distance (adjacent swaps)
+    to find a passing load order, then delta-debugs the resulting pairwise inversions to
+    a 1-minimal set of <loadAfter> XML rules. Returns None if |S| < 2, |S| > max_subset,
+    or every valid permutation still fails.
+    """
+    subset_set = set(subset)
+    orig = [pid for pid in order.order if pid in subset_set]
+    if len(orig) < 2 or len(orig) > max_subset:
+        return None
+    dep_edges = _internal_dep_edges(order, orig)
+    ids = set(orig) | set(keep)
+    cache: dict[tuple[str, ...], bool] = {tuple(orig): True}
+    trials = 0
+
+    def fails(perm: tuple[str, ...]) -> bool:
+        nonlocal trials
+        if perm in cache:
+            return cache[perm]
+        trials += 1
+        result = bool(fails_order(order.reordered_trial_list(ids, list(perm), excluded)))
+        cache[perm] = result
+        return result
+
+    # Phase 1: BFS over adjacent swaps to find a minimum-swap passing order.
+    start = tuple(orig)
+    visited: set[tuple[str, ...]] = {start}
+    queue: deque[tuple[str, ...]] = deque([start])
+    passing: tuple[str, ...] | None = None
+    while queue and passing is None:
+        current = queue.popleft()
+        for i in range(len(current) - 1):
+            swapped = list(current)
+            swapped[i], swapped[i + 1] = swapped[i + 1], swapped[i]
+            nxt = tuple(swapped)
+            if nxt in visited or not _respects_edges(nxt, dep_edges):
+                continue
+            visited.add(nxt)
+            if not fails(nxt):
+                passing = nxt
+                break
+            queue.append(nxt)
+
+    if passing is None:
+        return None
+
+    # Phase 2: Extract inversions (a before b in orig, a after b in passing => a loadAfter b)
+    # and delta-debug to a 1-minimal rule set.
+    rules: list[tuple[str, str]] = [
+        (a, b)
+        for i, a in enumerate(orig)
+        for b in orig[i + 1 :]
+        if passing.index(a) > passing.index(b)
+    ]
+    changed = True
+    while changed and len(rules) > 1:
+        changed = False
+        for idx in range(len(rules)):
+            reduced = rules[:idx] + rules[idx + 1 :]
+            candidate = apply_load_after(orig, reduced)
+            if candidate is None:
+                continue
+            perm = tuple(candidate)
+            if not _respects_edges(perm, dep_edges):
+                continue
+            if not fails(perm):
+                rules = reduced
+                passing = perm
+                changed = True
+                break
+
+    xml = format_load_after_xml(rules, order.spelling)
+    return OrderFix(
+        failing_order=orig,
+        passing_order=list(passing),
+        rules=rules,
+        xml=xml,
+        trials=trials,
+    )
