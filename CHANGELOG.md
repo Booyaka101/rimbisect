@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 - 2026-12-20
+
+Harmony stack-frame blame, prior-guided bisection, and topological load-order delta-debugging.
+
+- The probe (`probe-src/Probe.cs`, rebuilt `RimbisectProbe.dll`) inspects exception stack
+  frames and calls `Harmony.GetPatchInfo` via guarded reflection when Harmony is loaded
+  (safe no-op when Harmony is absent), emitting ranked `suspect_package_ids` on probe JSON
+  error events.
+- `rimbisect bisect` accepts `--priors <json>` exported by `rimpatch --export-priors`
+  (`schema_version: 1`) and combines live Harmony blame, error-referenced def owners and
+  patchers, and static priors to test top suspect subsets ahead of binary halving while
+  preserving every confirmation check.
+- `rimbisect bisect --check-order` runs a topological swap delta-debugger on failing
+  subsets of 2 to 4 mods (respecting hard dependencies) and emits minimal `<loadAfter>`
+  XML rules in `report.json` and `report.txt` when reordering avoids the error.
+
 ## 0.3.0 - 2026-10-13
 
 Runs on RimWorld 1.7 (the `unstable` Steam beta, on the new Waylith engine) with all
