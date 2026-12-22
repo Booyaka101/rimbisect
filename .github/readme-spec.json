@@ -1,0 +1,68 @@
+{
+  "title": "rimbisect",
+  "repo_slug": "rimbisect",
+  "category": "RIMWORLD / DEBUG",
+  "meta_right": "v0.4.0 · PYTHON 3.11+ · MIT",
+  "tagline": "Find the RimWorld mod, or combination, behind an error by bisecting dependency-safe halves.",
+  "schematic": "game",
+  "status": "ok",
+  "metrics": [
+    ["RIMWORLD", "1.6 / 1.7 Waylith"],
+    ["PLATFORM", "Windows · Py 3.11+"],
+    ["200-MOD RUN", "12 trials · 12m20s"],
+    ["INSTALL", "exe / PyPI rimbisect"]
+  ],
+  "buttons": [
+    {"label": "RELEASE v0.4.0", "primary": true},
+    {"label": "PYPI PACKAGE"},
+    {"label": "QUICK START"}
+  ],
+  "pipeline": [
+    {
+      "title": "Baseline",
+      "lines": ["Full mod list once", "Pick or match error"]
+    },
+    {
+      "title": "Isolate",
+      "lines": ["Copy Config + Prefs", "Mount probe mod"]
+    },
+    {
+      "title": "Bisect",
+      "lines": ["Dep-safe halving", "Harmony + prior hints"],
+      "accent": true
+    },
+    {
+      "title": "Verify",
+      "lines": ["Run without culprits", "Swap order if 2-4"]
+    },
+    {
+      "title": "Report",
+      "lines": ["report.txt / .json", "ModsConfig.fixed.xml"]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "SIMULATED TRIALS AFTER BASELINE (MAX 30)",
+    "rows": [
+      {"label": "64 mods (single culprit)", "pct": 0.29, "value": "8.6 avg · max 11", "tone": "forest"},
+      {"label": "200 mods (single culprit)", "pct": 0.35, "value": "10.6 avg · max 13", "tone": "forest"},
+      {"label": "400 mods (single culprit)", "pct": 0.39, "value": "11.7 avg · max 15", "tone": "accent"},
+      {"label": "400 mods (2-mod pair)", "pct": 0.81, "value": "24.4 avg · max 30", "tone": "neutral"}
+    ]
+  },
+  "demo": {
+    "title": "rimbisect · powershell",
+    "lines": [
+      {"kind": "cmd", "text": "rimbisect bisect --match rimbisectNoSuchField"},
+      {"kind": "out", "text": "rimbisect 0.2.2: 200 active mods, 194 to search"},
+      {"kind": "dim", "text": "trial   1  baseline                200 mods  FAIL   78.0s"},
+      {"kind": "dim", "text": "trial   2  bisect                  103 mods  PASS  114.4s"},
+      {"kind": "dim", "text": "trial   3  bisect                   57 mods  FAIL    8.3s"},
+      {"kind": "ok",  "text": "trial  12  without the culprits    199 mods  PASS  320.1s"},
+      {"kind": "accent", "text": "CULPRIT  rimbisect acceptance: broken def  (rimbisect.acceptance.brokendef)"}
+    ]
+  },
+  "telemetry": {
+    "github_release": true,
+    "pypi": "rimbisect"
+  }
+}
