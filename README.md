@@ -1,4 +1,44 @@
-# rimbisect
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
+  <img alt="rimbisect: find the RimWorld mod, or combination, behind an error by bisecting dependency-safe halves." src=".github/assets/banner-dark.svg" width="100%">
+</picture>
+
+<p align="center">
+  <a href="https://github.com/Booyaka101/rimbisect/releases/latest">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg">
+      <img alt="Release v0.4.0" src=".github/assets/btn-1-dark.svg" height="34">
+    </picture>
+  </a>&nbsp;
+  <a href="https://pypi.org/project/rimbisect/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg">
+      <img alt="PyPI Package" src=".github/assets/btn-2-dark.svg" height="34">
+    </picture>
+  </a>&nbsp;
+  <a href="#quick-start">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg">
+      <img alt="Quick Start" src=".github/assets/btn-3-dark.svg" height="34">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Booyaka101/rimbisect/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Booyaka101/rimbisect?style=flat-square&label=release&labelColor=181816&color=c24d2c"></a>
+  <a href="https://github.com/Booyaka101/rimbisect/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/rimbisect/ci.yml?branch=main&style=flat-square&label=ci&labelColor=181816&color=1f6f4a"></a>
+  <a href="https://pypi.org/project/rimbisect/"><img alt="PyPI" src="https://img.shields.io/pypi/v/rimbisect?style=flat-square&label=pypi&labelColor=181816&color=5c5a54"></a>
+  <img alt="Python" src="https://img.shields.io/pypi/pyversions/rimbisect?style=flat-square&label=python&labelColor=181816&color=5c5a54">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-5c5a54?style=flat-square&labelColor=181816"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#run-trace">Run Trace</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
+</p>
 
 Find the RimWorld mod, or combination of mods, behind an error, unattended.
 
@@ -13,14 +53,28 @@ It never writes to your real mod list, settings or saves, and never reorders you
 The only thing it puts in the game folder is a small helper mod, `Mods\rimbisect-probe`,
 which it deletes when the run ends.
 
-## Install
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/demo-light.svg">
+  <img alt="rimbisect terminal replay on a 200-mod RimWorld bisect run" src=".github/assets/demo-dark.svg" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Quick Start
 
 You need Windows, and RimWorld 1.6 or 1.7 from Steam.
 
-| RimWorld | |
+| RimWorld | Support |
 | --- | --- |
 | 1.6 (the main Steam branch) | Fully supported. Everything below was measured on it. |
 | 1.7, Waylith engine (the Steam `unstable` beta) | Supported. The game moved its log and renamed its executable; rimbisect follows both, and reads the log where the game now puts it. A bisect on 1.7-unstable is shown below. If a later unstable build moves the log again, trials say so instead of timing out. To go back to 1.6, pick branch "None" in RimWorld's Betas tab. |
+
+### Install
 
 The easy way is `rimbisect.exe` from the
 [latest release](https://github.com/Booyaka101/rimbisect/releases/latest). It needs
@@ -34,7 +88,7 @@ With Python 3.11 or newer, install it from PyPI instead. If you don't have Pytho
 from [python.org](https://www.python.org/downloads/) and tick "Add python.exe to PATH" in
 the installer. Then, in PowerShell:
 
-```
+```powershell
 py -m pip install rimbisect
 ```
 
@@ -42,12 +96,12 @@ If `rimbisect` is then "not recognized", Python's Scripts folder isn't on your P
 `py -m rimbisect` works the same everywhere. With pipx, `pipx install rimbisect` does it
 in one go.
 
-## Use it
+### Run a bisect
 
 Close RimWorld, make sure Steam is running (the game only loads Workshop mods through
 it), and start a bisect:
 
-```
+```powershell
 rimbisect bisect
 ```
 
@@ -55,48 +109,142 @@ rimbisect finds your install through Steam and takes the mod list you have activ
 game. It first runs your full list once and shows the errors it logged, grouped and
 numbered, exceptions first. Type the number of the one you want gone, or a piece of its
 text, then leave it. (`--pick N` answers ahead of time, but the numbers can shift between
-runs when errors come and go.) The game
-opens and closes on its own for every trial; don't click in it, and don't use the PC for
-games meanwhile. Expect 10 to 15 trials, each one a game start, or 20 to 30 when two
-mods only fail together. A 200 mod list took 12
+runs when errors come and go.) The game opens and closes on its own for every trial;
+don't click in it, and don't use the PC for games meanwhile. Expect 10 to 15 trials, each
+one a game start, or 20 to 30 when two mods only fail together. A 200 mod list took 12
 minutes on a fast PC; count on two to three times as long as your full list takes to load
 into a map. The window title shows how far it has got, and the terminal bell rings when
-a run that took more than five minutes ends. Ctrl+C stops the run at any point and closes
-the game, and `rimbisect resume` goes on from there later without running the finished
-trials again. It also picks up a run that died with the PC.
+a run that took more than five minutes ends. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop
+the run at any point and close the game; `rimbisect resume` goes on from there later
+without running the finished trials again, and also picks up a run that died with the PC.
 
-If you already know what the error says, skip the question. `--match-text` takes a piece
-of the error as you see it in the log (`Player.log`; on 1.6 it sits next to the `Config`
-folder mentioned below, on 1.7 in the `Logs` folder inside it); `--match` takes a regular
-expression:
+Skip the prompt if you already know the error text (`Player.log` sits next to `Config`
+on 1.6, and in `Config\Logs` on 1.7) or if it only reproduces in a specific save:
 
-```
+```powershell
+# Match literal text (or use --match REGEX)
 rimbisect bisect --match-text "doesn't correspond to any field"
-```
 
-If the error only happens in your colony, give it a save. Every trial then loads a copy
-of that save instead of starting a new colony:
-
-```
+# Load a copy of an existing colony save in every trial (.rws path or menu name)
 rimbisect bisect --save "My colony"
 ```
 
-The name is the one in the game's load menu, or a path to a `.rws` file. A save made with
-mods that a trial leaves out usually still loads, with the usual errors about the missing
-things. They don't confuse the search, which only looks for the error you picked. When a
-trial's save doesn't load at all, that trial counts as a crash.
+A save made with mods that a trial leaves out usually still loads, with the usual errors
+about the missing things. They don't confuse the search, which only looks for the error
+you picked. When a trial's save doesn't load at all, that trial counts as a crash.
+
+The simplest fix is to disable the culprit in the game's mod manager. The fixed list is
+your list without the culprits and without the mods that need them; to use it, close
+RimWorld, back up `ModsConfig.xml` in
+`%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios\Config`, and copy
+`ModsConfig.fixed.xml` over it. To undo, put the backup back.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Pipeline
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pipeline-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/pipeline-light.svg">
+  <img alt="rimbisect 5-stage pipeline: Baseline, Isolate, Bisect, Verify, Report" src=".github/assets/pipeline-dark.svg" width="100%">
+</picture>
+
+Each trial copies `Config`, HugsLib settings, and the trial's dependency-safe mod list
+into a fresh `-savedatafolder`, mounts `Mods\rimbisect-probe` (no Harmony patches), and
+tails the game log until the error appears or the map settles. Starting in `0.4.0`, the
+probe also inspects exception stack frames via guarded `Harmony.GetPatchInfo` reflection
+when Harmony is loaded, `--priors` fuses static def-owner and patch-target graphs from
+`rimpatch --export-priors`, and `--check-order` runs a topological swap delta-debugger
+for 2 to 4 mod causes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Run Trace
+
+Excerpt from the verified 200-mod acceptance run (broken def planted at position 150,
+RimWorld 1.6.4871; full output and report are in Reference below):
+
+```diff
+- trial   1  baseline                  200 mods  FAIL    78.0s
++ trial   2  bisect                    103 mods  PASS   114.4s
+- trial   3  bisect                     57 mods  FAIL     8.3s
++ trial   4  bisect                     31 mods  PASS    41.5s
+- trial   6  bisect                     20 mods  FAIL     5.1s
+- trial   9  bisect                     11 mods  FAIL     4.6s
+- trial  11  bisect                      7 mods  FAIL     2.8s
++ trial  12  without the culprits      199 mods  PASS   320.1s
+```
+
+Failing trials stop the moment the error appears, so def errors finish in seconds. Trial
+12 confirms the full list without `rimbisect.acceptance.brokendef` passes cleanly.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Telemetry
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/metrics-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/metrics-light.svg">
+  <img alt="Measured simulated trial counts after baseline across 64, 200, and 400 mods" src=".github/assets/metrics-dark.svg" width="100%">
+</picture>
+
+Every trial is a full game start, so time depends on your PC and the size of the list.
+On the run above (an i9-14900K, game on an NVMe SSD, RimWorld 1.6.4871) the full 199 mod
+list took 5 minutes to reach a map and run it for 20 game seconds, a list of about 100
+mods took under two minutes, and trials under 30 mods took 35 to 55 seconds. A failing
+trial is often much quicker: the run stops the moment the error appears, and def errors
+appear before the map is generated.
+
+Trials needed after the first full run, measured with
+[`acceptance/simulate.py`](https://github.com/Booyaka101/rimbisect/blob/main/acceptance/simulate.py)
+over every single culprit and 300 random pairs:
+
+| mods | one culprit | two mods that only fail together |
+| ---: | --- | --- |
+| 64  | 8.6 on average, at most 11 | 18.2 on average, at most 23 |
+| 200 | 10.6 on average, at most 13 | 21.9 on average, at most 28 |
+| 400 | 11.7 on average, at most 15 | 24.4 on average, at most 30 |
+
+The real 200 mod run above needed 11, as the estimate after the full run said. For 400
+mods, count on about 12 trials plus the full run. The first trials load half the list and
+the last one nearly all of it, so they take most of the time; a single culprit in 400
+mods should take somewhere around 25 to 40 minutes on a PC like this one. That is an
+estimate from the 200 mod timings, not a measurement.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/divider-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/divider-light.svg">
+  <img alt="" src=".github/assets/divider-dark.svg" width="100%">
+</picture>
+
+## Reference
+
+<details>
+<summary><strong>Full 1.6 and 1.7 run logs and reports</strong></summary>
 
 This is a real run on a 200 mod list with a test mod that has a broken def at position
 150. It was made for testing with `--config`, which is why the paths are in a repo; yours
 go to `%LOCALAPPDATA%\rimbisect\runs`.
 
-```
+```powershell
 rimbisect bisect --config acceptance\work\ModsConfig-200.xml --workdir acceptance\work\rb --match rimbisectNoSuchField
 ```
 
 Progress goes to the terminal as it happens:
 
-```
+```text
 rimbisect 0.2.2: 200 active mods, 194 to search
 run folder D:\Repos\ideas\rimbisect\acceptance\work\rb\runs\2026-09-30_12-34-49
 trial   1  baseline                200 mods  FAIL         78.0s
@@ -116,7 +264,7 @@ trial  12  without the culprits    199 mods  PASS        320.1s
 
 and the report at the end:
 
-```
+```text
 rimbisect 0.2.2   found the mods that cause the error
 
 game        D:\SteamLibrary\steamapps\common\RimWorld (1.6.4871 rev590)
@@ -154,7 +302,7 @@ And this is a bisect on RimWorld 1.7 (the `unstable` beta on the Waylith engine)
 tool, a 16 mod list with the same kind of test mod at position 12. Trials are quicker:
 1.7 loads in about a third of the time, and the planted error already fails during load:
 
-```
+```text
 rimbisect 0.3.0: 16 active mods, 10 to search
 run folder D:\Repos\ideas\rimbisect\.phase0\rb17\runs\2026-10-13_12-41-11
 trial   1  baseline                 16 mods  FAIL          4.1s
@@ -170,13 +318,10 @@ report and exit code 0. On 1.7 the game writes its log to one fixed `Logs\Player
 under your config folder and rewrites it at every start; each trial reads it as the game
 writes it, and the run folder still gets its own copy per trial.
 
-The simplest fix is to disable the culprit in the game's mod manager. The fixed list is
-your list without the culprits and without the mods that need them; to use it, close
-RimWorld, back up `ModsConfig.xml` in
-`%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios\Config`, and copy
-`ModsConfig.fixed.xml` over it. To undo, put the backup back.
+</details>
 
-## What counts as the error
+<details>
+<summary><strong>What counts as the error</strong></summary>
 
 A trial fails when:
 
@@ -187,12 +332,10 @@ A trial fails when:
 - a log line or error contains `--match-text TEXT`, or matches `--match REGEX`.
 - the map takes longer than `--slower-than SECONDS` to be ready, for slow starts.
 - the game crashes, exits early, gives up on the map or drops back to Core alone after a
-  load error, with `--crash-is-fail`. Without
-  it those trials are reported as CRASH, run again once (big lists do crash now and then
-  for no repeatable reason), and counted as not showing the error if the game crashes
-  again. With it
-  and without `--match`, `--match-text`, `--slower-than` or `--pick`, the crash itself is
-  what rimbisect hunts.
+  load error, with `--crash-is-fail`. Without it those trials are reported as CRASH, run
+  again once (big lists do crash now and then for no repeatable reason), and counted as
+  not showing the error if the game crashes again. With it and without `--match`,
+  `--match-text`, `--slower-than` or `--pick`, the crash itself is what rimbisect hunts.
 
 Only one of `--match`, `--match-text` and `--slower-than` can be given.
 
@@ -212,45 +355,22 @@ where it stopped with `rimbisect resume --repeats 3` (any number higher than the
 had), or with a longer `--timeout` when it stopped on a list that gave no answer.
 Double-clicking `rimbisect.exe` after such a run offers the one that fits.
 
-## How long it takes
+</details>
 
-Every trial is a full game start, so time depends on your PC and the size of the list.
-On the run above (an i9-14900K, game on an NVMe SSD, RimWorld 1.6.4871) the full 199 mod
-list took 5 minutes to reach a map and run it for 20 game seconds, a list of about 100
-mods took under two minutes, and trials under 30 mods took 35 to 55 seconds. A failing
-trial is often much quicker: the run stops the moment the error appears, and def errors
-appear before the map is generated.
-
-Trials needed after the first full run, measured with
-[`acceptance/simulate.py`](https://github.com/Booyaka101/rimbisect/blob/main/acceptance/simulate.py) over every
-single culprit and 300 random pairs:
-
-| mods | one culprit | two mods that only fail together |
-| ---: | --- | --- |
-| 64  | 8.6 on average, at most 11 | 18.2 on average, at most 23 |
-| 200 | 10.6 on average, at most 13 | 21.9 on average, at most 28 |
-| 400 | 11.7 on average, at most 15 | 24.4 on average, at most 30 |
-
-The real 200 mod run above needed 11, as the estimate after the full run said. For 400
-mods, count on about 12 trials plus the full run. The first trials load half the list and
-the last one nearly all of it, so they take most of the time; a single culprit in 400
-mods should take somewhere around 25 to 40 minutes on a PC like this one. That is an
-estimate from the 200 mod timings, not a measurement.
-
-## How it works
+<details>
+<summary><strong>How it works</strong></summary>
 
 Each trial runs the game with `-savedatafolder` pointing at the run folder, which holds a
 copy of your `Config` folder (mod settings included), HugsLib's settings and the trial's
 mod list. The folder is emptied and the copy made again before every trial, so a setting
 one trial changes, or a file a mod writes there, doesn't leak into the next, and it is
-deleted when the run ends. The copied `Prefs.xml`
-runs the game in a 1280x720 window with the sound off and the UI scale at 1. Your own
-`ModsConfig.xml` and `Prefs.xml` are only read. With `--save`, the save is copied into
-the run folder and each trial loads a fresh copy of it; the game only loads a save at
-startup in dev mode, so the trial's `Prefs.xml` turns that on, and the copied `Config`
-leaves out the file the "disable dev mode for good" button writes. The original is never
-opened for writing. If the game still sits at the main menu, the trial stops after about
-ten seconds instead of waiting for `--timeout`.
+deleted when the run ends. The copied `Prefs.xml` runs the game in a 1280x720 window with
+the sound off and the UI scale at 1. Your own `ModsConfig.xml` and `Prefs.xml` are only
+read. With `--save`, the save is copied into the run folder and each trial loads a fresh
+copy of it; the game only loads a save at startup in dev mode, so the trial's `Prefs.xml`
+turns that on, and the copied `Config` leaves out the file the "disable dev mode for good"
+button writes. The original is never opened for writing. If the game still sits at the
+main menu, the trial stops after about ten seconds instead of waiting for `--timeout`.
 
 Where the log goes depends on the game. On 1.6 the trial passes `-logFile` and the game
 writes that trial's own file in the run folder. On 1.7 (Waylith) `-logFile` is gone: the
@@ -310,9 +430,12 @@ before trusting it. Lists that gave different results are listed in the report.
 rimbisect only kills the game process it started, by process id. The game runs in a
 Windows job object, so it also closes if rimbisect is killed or its window is closed.
 
-## Commands
+</details>
 
-| | |
+<details>
+<summary><strong>Commands, flags, and exit codes</strong></summary>
+
+| Command | Purpose |
 | --- | --- |
 | `rimbisect bisect` | Find the mods behind an error |
 | `rimbisect resume [RUN_FOLDER]` | Go on with the newest unfinished run, or the one given |
@@ -321,7 +444,7 @@ Windows job object, so it also closes if rimbisect is killed or its window is cl
 
 `bisect`, `check` and `mods` take these:
 
-| Option | |
+| Option | Description |
 | --- | --- |
 | `--game PATH` | RimWorld install folder. Found through Steam if omitted |
 | `--config FILE` | `ModsConfig.xml` to test instead of the game's own. Only read |
@@ -329,7 +452,7 @@ Windows job object, so it also closes if rimbisect is killed or its window is cl
 
 `bisect` and `check` also take these:
 
-| Option | |
+| Option | Description |
 | --- | --- |
 | `--workdir PATH` | Where runs and `last-good.json` go. Default `%LOCALAPPDATA%\rimbisect` |
 | `--match REGEX` | Fail when an error or log line matches |
@@ -341,7 +464,7 @@ Windows job object, so it also closes if rimbisect is killed or its window is cl
 
 and `bisect` these:
 
-| Option | |
+| Option | Description |
 | --- | --- |
 | `--pick N` | Hunt error N from the full list's errors without asking |
 | `--keep ID[,ID]` | Load these packageIds in every trial. Core and DLCs always are |
@@ -355,7 +478,7 @@ and `bisect` these:
 `resume` goes on with the game, mod list and options the run started with, and takes
 these:
 
-| Option | |
+| Option | Description |
 | --- | --- |
 | `--workdir PATH` | Where to look for runs. Default `%LOCALAPPDATA%\rimbisect` |
 | `--pick N` | The error to hunt, when the run stopped before one was picked |
@@ -365,12 +488,15 @@ these:
 
 `rimbisect --version` prints the version.
 
-Exit codes: 0 when culprits were found (or `check` passed), 1 when the full list did not
-reproduce the error, the base game alone fails, the search was inconclusive, or `check`
-failed, 2 for usage errors such as a missing install or RimWorld already running, 130
-when interrupted.
+Exit codes: `0` when culprits were found (or `check` passed), `1` when the full list did
+not reproduce the error, the base game alone fails, the search was inconclusive, or
+`check` failed, `2` for usage errors such as a missing install or RimWorld already
+running, `130` when interrupted.
 
-## Limitations
+</details>
+
+<details>
+<summary><strong>Limitations</strong></summary>
 
 - Windows only, and only the Steam version has been tried. The probe is compiled against
   the 1.6 assemblies and loads on 1.7 unchanged through the Waylith engine's Unity
@@ -389,7 +515,9 @@ when interrupted.
   without `--check-order` rimbisect keeps the player's load order unchanged.
 - RimWorld has to be closed while it runs, and the machine is busy the whole time.
 
-## See also
+</details>
+
+### See also
 
 [rimsave-xray](https://github.com/Booyaka101/rimsave-xray) looks inside a save
 file instead of the running game: where the bytes are, per section, per mod and
@@ -398,6 +526,6 @@ per component, read-only, with a ranked fix list.
 files without launching RimWorld and exports `--export-priors` graphs that
 `rimbisect --priors` can use to prioritize suspect mods ahead of binary halving.
 
-## License
+### License
 
 MIT
