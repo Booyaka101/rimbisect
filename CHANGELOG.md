@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 - 2026-12-26
+
+- Normalize author and copyright metadata to `Christo Bosch <cbosch101@gmail.com>` in
+  `pyproject.toml` and `LICENSE` (#10).
+
 ## 0.4.0 - 2026-12-20
 
 Harmony stack-frame blame, prior-guided bisection, and topological load-order delta-debugging.
