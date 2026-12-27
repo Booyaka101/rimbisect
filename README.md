@@ -9,7 +9,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg">
-      <img alt="Release v0.4.0" src=".github/assets/btn-1-dark.svg" height="34">
+      <img alt="Release v0.4.1" src=".github/assets/btn-1-dark.svg" height="34">
     </picture>
   </a>&nbsp;
   <a href="https://pypi.org/project/rimbisect/">
