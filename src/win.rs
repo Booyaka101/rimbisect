@@ -2,11 +2,13 @@
 //! with clean cross-platform fallbacks so CI tests pass on Linux and macOS too.
 
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(windows)]
 use std::collections::HashSet;
+#[cfg(windows)]
+use std::process::Command;
 
 #[cfg(windows)]
 use crate::errors::UserError;
