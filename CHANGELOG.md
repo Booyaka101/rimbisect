@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.0 - Unreleased
+
+Ported the `rimbisect` CLI from Python and PyInstaller to a single standalone Rust binary
+(edition 2021, MSRV 1.85), while keeping the in-game C# probe (`probe-src/Probe.cs` and
+embedded `RimbisectProbe.dll`) intact.
+
+- Full CLI, search, Harmony blame, `--priors`, `--check-order`, `--save`, `resume`, `check`,
+  `mods`, guided mode, and RimWorld 1.6 / 1.7 Waylith parity verified against the Python
+  `0.4.1` baseline.
+- Embeds `probe/About/About.xml` and `probe/Assemblies/RimbisectProbe.dll` directly inside
+  the release binary via `include_bytes!`, eliminating Python and PyInstaller packaging.
+- Cross-platform GitHub Actions CI and Release workflows build `rimbisect.exe`,
+  `rimbisect-linux-x86_64`, `rimbisect-macos-aarch64`, and `SHA256SUMS.txt`.
+- PyPI stays frozen at `0.4.1` (the last Python release); future releases ship on GitHub
+  Releases.
+
 ## 0.4.1 - 2026-12-26
 
 - Normalize author and copyright metadata to `Christo Bosch <cbosch101@gmail.com>` in

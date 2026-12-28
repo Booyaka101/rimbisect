@@ -1,0 +1,41 @@
+[package]
+name = "rimbisect"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Find the RimWorld mod, or combination of mods, behind an error by relaunching the game on halves of your load order."
+license = "MIT"
+authors = ["Christo Bosch <cbosch101@gmail.com>"]
+repository = "https://github.com/Booyaka101/rimbisect"
+homepage = "https://github.com/Booyaka101/rimbisect"
+readme = "README.md"
+keywords = ["rimworld", "mods", "bisect", "modding", "debugging"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+quick-xml = "0.37"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
