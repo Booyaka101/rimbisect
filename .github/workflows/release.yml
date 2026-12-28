@@ -1,65 +1,78 @@
 name: Release
 
-# Publishes rimbisect to PyPI via OIDC Trusted Publishing when a v*.*.* tag is
-# pushed (or on workflow_dispatch with an optional existing tag).
-#
-# PyPI Trusted Publisher registration must match:
-#   Booyaka101 / rimbisect / release.yml (environment: pypi)
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing git tag to publish (e.g. v0.4.1). Leave empty to use the selected ref.
-        required: false
-        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    # The trial tests launch a fake game via a .bat file and Windows tools.
-    runs-on: windows-latest
-    permissions:
-      contents: read
+    name: Build ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bin: target/release/rimbisect.exe
+            asset: rimbisect.exe
+          - os: ubuntu-latest
+            bin: target/release/rimbisect
+            asset: rimbisect-linux-x86_64
+          - os: macos-latest
+            bin: target/release/rimbisect
+            asset: rimbisect-macos-aarch64
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - run: |
-          python -m pip install --upgrade pip build twine
-          pip install -e ".[dev]"
-      - run: python -m pytest
-      - name: Build and verify distributions
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check tag matches Cargo.toml version
         shell: bash
         run: |
-          python -m build
-          python -m twine check dist/*
-          python -m venv clean
-          clean/Scripts/python -m pip install dist/*.whl
-          clean/Scripts/rimbisect --version
-          clean/Scripts/python -c "import importlib.resources as r; assert (r.files('rimbisect') / 'probe/Assemblies/RimbisectProbe.dll').is_file()"
-      - uses: actions/upload-artifact@v7
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            version="$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2)"
+            if [ "$tag" != "$version" ]; then
+              echo "tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+              exit 1
+            fi
+          fi
+      - run: cargo build --release --locked
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-bin
+          cp "${{ matrix.bin }}" "dist-bin/${{ matrix.asset }}"
+          chmod +x "dist-bin/${{ matrix.asset }}" || true
+          "./dist-bin/${{ matrix.asset }}" --version
+          "./dist-bin/${{ matrix.asset }}" --help
+      - uses: actions/upload-artifact@v4
         with:
-          name: python-dist
-          path: dist/
+          name: ${{ matrix.asset }}
+          path: dist-bin/${{ matrix.asset }}
 
-  publish-pypi:
-    needs: build
+  publish:
+    name: Attach binaries to the GitHub release
+    needs: [build]
     runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
+    if: github.ref_type == 'tag'
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: python-dist
-          path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+          path: release
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum rimbisect.exe rimbisect-linux-x86_64 rimbisect-macos-aarch64 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
         with:
-          skip-existing: true
+          files: release/*
+          generate_release_notes: true

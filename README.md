@@ -9,21 +9,21 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-1-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-1-light.svg">
-      <img alt="Release v0.4.1" src=".github/assets/btn-1-dark.svg" height="34">
-    </picture>
-  </a>&nbsp;
-  <a href="https://pypi.org/project/rimbisect/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg">
-      <img alt="PyPI Package" src=".github/assets/btn-2-dark.svg" height="34">
+      <img alt="Release v1.0.0" src=".github/assets/btn-1-dark.svg" height="34">
     </picture>
   </a>&nbsp;
   <a href="#quick-start">
     <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-2-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg">
+      <img alt="Quick Start" src=".github/assets/btn-2-dark.svg" height="34">
+    </picture>
+  </a>&nbsp;
+  <a href="#reference">
+    <picture>
       <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg">
-      <img alt="Quick Start" src=".github/assets/btn-3-dark.svg" height="34">
+      <img alt="Reference" src=".github/assets/btn-3-dark.svg" height="34">
     </picture>
   </a>
 </p>
@@ -31,8 +31,7 @@
 <p align="center">
   <a href="https://github.com/Booyaka101/rimbisect/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Booyaka101/rimbisect?style=flat-square&label=release&labelColor=181816&color=c24d2c"></a>
   <a href="https://github.com/Booyaka101/rimbisect/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Booyaka101/rimbisect/ci.yml?branch=main&style=flat-square&label=ci&labelColor=181816&color=1f6f4a"></a>
-  <a href="https://pypi.org/project/rimbisect/"><img alt="PyPI" src="https://img.shields.io/pypi/v/rimbisect?style=flat-square&label=pypi&labelColor=181816&color=5c5a54"></a>
-  <img alt="Python" src="https://img.shields.io/pypi/pyversions/rimbisect?style=flat-square&label=python&labelColor=181816&color=5c5a54">
+  <img alt="Rust 1.85+" src="https://img.shields.io/badge/rust-1.85%2B-5c5a54?style=flat-square&labelColor=181816">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-5c5a54?style=flat-square&labelColor=181816"></a>
 </p>
 
@@ -76,25 +75,23 @@ You need Windows, and RimWorld 1.6 or 1.7 from Steam.
 
 ### Install
 
-The easy way is `rimbisect.exe` from the
-[latest release](https://github.com/Booyaka101/rimbisect/releases/latest). It needs
-nothing else installed. Double-click it and it asks what it needs to know, or run it
-from a terminal with the commands below (in PowerShell, from its folder, that is
-`.\rimbisect.exe bisect`). The exe isn't signed, so Windows SmartScreen may warn about it
-the first time ("More info", then "Run anyway"). Smart App Control and some antivirus
-programs block unsigned programs outright; the PyPI install below works around that.
+Download `rimbisect.exe` from the
+[latest GitHub release](https://github.com/Booyaka101/rimbisect/releases/latest) (along with
+`SHA256SUMS.txt` and Linux/macOS binaries). It is a single standalone Rust binary with the
+C# `rimbisect-probe` mod embedded inside and no runtime dependencies. Double-click it and it
+asks what it needs to know, or run it from a terminal with the commands below (in
+PowerShell, from its folder, that is `.\rimbisect.exe bisect`). The exe isn't signed, so
+Windows SmartScreen may warn about it the first time ("More info", then "Run anyway").
 
-With Python 3.11 or newer, install it from PyPI instead. If you don't have Python, get it
-from [python.org](https://www.python.org/downloads/) and tick "Add python.exe to PATH" in
-the installer. Then, in PowerShell:
+To build from source with Rust 1.85 or newer:
 
 ```powershell
-py -m pip install rimbisect
+cargo install --git https://github.com/Booyaka101/rimbisect
 ```
 
-If `rimbisect` is then "not recognized", Python's Scripts folder isn't on your PATH;
-`py -m rimbisect` works the same everywhere. With pipx, `pipx install rimbisect` does it
-in one go.
+The legacy Python package on [PyPI](https://pypi.org/project/rimbisect/) is frozen at
+`0.4.1`, the last Python release. New releases ship as standalone Rust binaries on GitHub
+Releases.
 
 ### Run a bisect
 
@@ -208,8 +205,9 @@ trial is often much quicker: the run stops the moment the error appears, and def
 appear before the map is generated.
 
 Trials needed after the first full run, measured with
-[`acceptance/simulate.py`](https://github.com/Booyaka101/rimbisect/blob/main/acceptance/simulate.py)
-over every single culprit and 300 random pairs:
+[`examples/simulate.rs`](https://github.com/Booyaka101/rimbisect/blob/main/examples/simulate.rs)
+(`cargo run --release --example simulate -- 400`) over every single culprit and 300 random
+pairs:
 
 | mods | one culprit | two mods that only fail together |
 | ---: | --- | --- |
