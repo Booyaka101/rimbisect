@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - Unreleased
+## 1.0.0 - 2026-12-29
 
 Ported the `rimbisect` CLI from Python and PyInstaller to a single standalone Rust binary
 (edition 2021, MSRV 1.85), while keeping the in-game C# probe (`probe-src/Probe.cs` and

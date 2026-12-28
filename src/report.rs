@@ -38,7 +38,7 @@ fn summary_for(status: &str) -> &'static str {
 }
 
 pub fn iso_from_timestamp(timestamp: f64) -> Option<String> {
-    if timestamp == 0.0 {
+    if !timestamp.is_finite() || timestamp <= 0.0 {
         return None;
     }
     let secs = timestamp.floor() as i64;

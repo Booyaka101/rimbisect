@@ -1,12 +1,13 @@
 //! Minimal XML tree parsing and writing for RimWorld config and About.xml files.
 
 use quick_xml::escape::unescape;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
 #[derive(Debug, Clone, Default)]
 pub struct XmlNode {
     pub tag: String,
+    pub attrs: Vec<(String, String)>,
     pub text: String,
     pub children: Vec<XmlNode>,
 }
@@ -15,6 +16,7 @@ impl XmlNode {
     pub fn new(tag: impl Into<String>) -> Self {
         Self {
             tag: tag.into(),
+            attrs: Vec::new(),
             text: String::new(),
             children: Vec::new(),
         }
@@ -46,6 +48,7 @@ impl XmlNode {
 
     pub fn set_or_add_child_text(&mut self, tag: &str, value: &str) {
         if let Some(child) = self.find_mut(tag) {
+            child.attrs.clear();
             child.text = value.to_string();
             child.children.clear();
         } else {
@@ -65,7 +68,7 @@ impl XmlNode {
     }
 
     pub fn to_xml_document(&self) -> String {
-        let mut out = String::from("<?xml version='1.0' encoding='utf-8'?>\n");
+        let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         write_node(self, &mut out);
         out
     }
@@ -74,6 +77,13 @@ impl XmlNode {
 fn write_node(node: &XmlNode, out: &mut String) {
     out.push('<');
     out.push_str(&node.tag);
+    for (k, v) in &node.attrs {
+        out.push(' ');
+        out.push_str(k);
+        out.push_str("=\"");
+        out.push_str(&escape_xml_attr(v));
+        out.push('"');
+    }
     if node.children.is_empty() && node.text.is_empty() {
         out.push_str("/>");
         return;
@@ -88,6 +98,10 @@ fn write_node(node: &XmlNode, out: &mut String) {
     out.push_str("</");
     out.push_str(&node.tag);
     out.push('>');
+}
+
+fn escape_xml_attr(input: &str) -> String {
+    escape_xml(input).replace('"', "&quot;")
 }
 
 pub fn escape_xml(input: &str) -> String {
@@ -159,6 +173,35 @@ fn decode_utf32(bytes: &[u8], little_endian: bool) -> String {
     out
 }
 
+fn build_node(e: &BytesStart<'_>, recover: bool) -> Result<XmlNode, String> {
+    let mut node = XmlNode::new(String::from_utf8_lossy(e.name().as_ref()).into_owned());
+    for attr in e.attributes() {
+        match attr {
+            Ok(a) => {
+                let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                let raw_val = String::from_utf8_lossy(a.value.as_ref()).into_owned();
+                let val = match unescape(&raw_val) {
+                    Ok(s) => s.into_owned(),
+                    Err(err) => {
+                        if recover {
+                            raw_val
+                        } else {
+                            return Err(err.to_string());
+                        }
+                    }
+                };
+                node.attrs.push((key, val));
+            }
+            Err(err) => {
+                if !recover {
+                    return Err(err.to_string());
+                }
+            }
+        }
+    }
+    Ok(node)
+}
+
 /// Parse an XML string into a root XmlNode. When `recover` is false, invalid tags or
 /// unescaped `&` entities return Err, matching RimWorld / lxml strict About.xml parsing.
 pub fn parse_xml(input: &str, recover: bool) -> Result<XmlNode, String> {
@@ -172,30 +215,17 @@ pub fn parse_xml(input: &str, recover: bool) -> Result<XmlNode, String> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                if !recover {
-                    for attr in e.attributes() {
-                        if let Err(err) = attr {
-                            return Err(err.to_string());
-                        }
-                    }
-                }
-                stack.push(XmlNode::new(tag));
+                let node = build_node(&e, recover)?;
+                stack.push(node);
             }
             Ok(Event::Empty(e)) => {
-                let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                if !recover {
-                    for attr in e.attributes() {
-                        if let Err(err) = attr {
-                            return Err(err.to_string());
-                        }
-                    }
-                }
-                let node = XmlNode::new(tag);
+                let node = build_node(&e, recover)?;
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(node);
                 } else if root.is_none() {
                     root = Some(node);
+                } else if !recover {
+                    return Err("extra content at end of document".to_string());
                 }
             }
             Ok(Event::End(e)) => {

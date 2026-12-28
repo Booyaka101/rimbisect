@@ -293,7 +293,10 @@ pub fn claim_game_lock(game_root: &Path) -> Result<(), crate::errors::UserError>
         let wide = to_wide_null(&name);
         unsafe {
             let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
-            if !handle.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            if handle.is_null() {
+                return Ok(());
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(handle);
                 return Err(UserError::new(
                     "another rimbisect is already running on this game. Let it finish or close it first.",
@@ -334,7 +337,7 @@ pub fn is_double_clicked() -> bool {
             let typing = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mut mode) != 0;
             let mut list = [0u32; 4];
             let count = GetConsoleProcessList(list.as_mut_ptr(), 4);
-            typing && count <= 1
+            typing && count == 1
         }
     }
     #[cfg(not(windows))]
@@ -392,8 +395,10 @@ pub fn steam_root_from_registry() -> Option<PathBuf> {
                     )
                 };
                 if rc2 == 0 {
-                    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                    let s = String::from_utf16_lossy(&buf[..end]);
+                    let units = (byte_len as usize / 2).min(buf.len());
+                    let slice = &buf[..units];
+                    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                    let s = String::from_utf16_lossy(&slice[..end]);
                     let p = PathBuf::from(&s);
                     if !s.is_empty() && p.is_dir() {
                         unsafe { RegCloseKey(key) };

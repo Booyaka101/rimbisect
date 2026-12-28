@@ -630,7 +630,7 @@ impl Launcher for GameLauncher {
             let exited = exit_status.is_some();
             read_log(exited, &mut trial, &mut recent, &mut log_done, &mut gave_up);
 
-            for raw in events_tail.lines(false) {
+            for raw in events_tail.lines(exited) {
                 let Some(event) = parse_event(&raw) else {
                     continue;
                 };
@@ -794,6 +794,10 @@ impl Launcher for GameLauncher {
         if done && !was_interrupted {
             let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
+                if self.stop_handle.is_interrupted() {
+                    was_interrupted = true;
+                    break;
+                }
                 if child.try_wait().ok().flatten().is_some() {
                     break;
                 }

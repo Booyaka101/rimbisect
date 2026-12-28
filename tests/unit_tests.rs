@@ -967,3 +967,105 @@ fn report_notes_and_tail_rewrite() {
     fs::write(&log_file, "shrunk\n").unwrap();
     assert_eq!(tail.lines(false), vec!["shrunk"]);
 }
+
+#[test]
+fn prefs_preserves_attributes_and_strict_xml_rejects_extra_root() {
+    let dir = tempdir().unwrap();
+    let prefs = dir.path().join("Prefs.xml");
+    fs::write(
+        &prefs,
+        "<PrefsData><preferredNames IsNull=\"True\" /><uiScale IsNull=\"True\" /><langFolderName>English</langFolderName></PrefsData>",
+    )
+    .unwrap();
+    rimbisect::trial::patch_prefs(&prefs, &[]).unwrap();
+    let out = fs::read_to_string(&prefs).unwrap();
+    assert!(out.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"));
+    assert!(out.contains("<preferredNames IsNull=\"True\"/>"));
+    assert!(out.contains("<uiScale>1</uiScale>"));
+    assert!(!out.contains("<uiScale IsNull"));
+    assert!(out.contains("<langFolderName>English</langFolderName>"));
+
+    assert!(rimbisect::xml::parse_xml("<a/><b/>", false).is_err());
+    assert!(rimbisect::report::iso_from_timestamp(f64::NAN).is_none());
+    assert!(rimbisect::report::iso_from_timestamp(-5.0).is_none());
+}
+
+#[test]
+fn journal_replays_drops_corrupt_tail_and_checks_staleness() {
+    use rimbisect::resume::{self, Journal};
+
+    let dir = tempdir().unwrap();
+    let run_dir = dir.path().join("run1");
+    fs::create_dir_all(&run_dir).unwrap();
+    let order = make_order(4, &[]);
+    let game = Game::new(dir.path().to_path_buf(), "1.6.4871 rev590");
+    resume::start(
+        &run_dir,
+        json!({"timeout": 20, "repeats": 1}),
+        &game,
+        Path::new("ModsConfig.xml"),
+        &order,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let mut t1 = Trial::new(
+        1,
+        "baseline",
+        vec![CORE.to_string(), "m00".to_string(), PROBE_ID.to_string()],
+    );
+    t1.outcome = FAIL.to_string();
+    let mut t2 = Trial::new(
+        2,
+        "bisect",
+        vec![CORE.to_string(), "m01".to_string(), PROBE_ID.to_string()],
+    );
+    t2.outcome = UNRESOLVED.to_string();
+
+    // Write valid t1, trailing UNRESOLVED t2, and a truncated UTF-8 tail line.
+    let mut raw = serde_json::to_string(&t1).unwrap();
+    raw.push('\n');
+    raw.push_str(&serde_json::to_string(&t2).unwrap());
+    raw.push('\n');
+    raw.push_str("{\"number\": 3, \"label\": \"cut off");
+    fs::write(run_dir.join(resume::TRIALS_FILE), raw).unwrap();
+
+    let mut fake = FakeGame::new(None, |_| SimResult::Pass);
+    let mut logs = Vec::new();
+    {
+        let mut journal = Journal::new(&mut fake, run_dir.clone(), |m| logs.push(m.to_string()));
+        // Replay t1 without calling fake
+        let r1 = journal.run(t1.mods.clone(), "baseline", None).unwrap();
+        assert_eq!(r1.number, 1);
+        assert_eq!(r1.outcome, FAIL);
+        // Divergent mod list invokes fake and appends trial #2
+        let r2 = journal
+            .run(
+                vec![CORE.to_string(), "m02".to_string(), PROBE_ID.to_string()],
+                "bisect",
+                None,
+            )
+            .unwrap();
+        assert_eq!(r2.number, 2);
+    }
+    assert!(logs
+        .iter()
+        .any(|l| l.contains("1 trials of this run are recorded")));
+    assert_eq!(
+        resume::read_trials(&run_dir.join(resume::TRIALS_FILE)).len(),
+        2
+    );
+
+    // Check stale detection on version, game, and mod list changes
+    let mut state = resume::load(&run_dir).unwrap();
+    let mut warnings = Vec::new();
+    assert!(resume::check_unchanged(&state, &game, &order, &mut warnings, |_| {}).is_ok());
+
+    state["game"] = json!("1.7.0");
+    assert!(resume::check_unchanged(&state, &game, &order, &mut warnings, |_| {}).is_err());
+
+    let mut state_v = resume::load(&run_dir).unwrap();
+    state_v["version"] = json!("0.1.0");
+    assert!(resume::check_unchanged(&state_v, &game, &order, &mut warnings, |_| {}).is_err());
+}

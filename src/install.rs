@@ -103,16 +103,18 @@ pub enum VdfValue {
 
 impl VdfValue {
     pub fn as_map(&self) -> Option<&BTreeMap<String, VdfValue>> {
-        match self {
-            Self::Map(m) => Some(m),
-            _ => None,
+        if let Self::Map(m) = self {
+            Some(m)
+        } else {
+            None
         }
     }
 
     pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
+        if let Self::Str(s) = self {
+            Some(s.as_str())
+        } else {
+            None
         }
     }
 }

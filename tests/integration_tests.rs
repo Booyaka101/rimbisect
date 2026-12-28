@@ -497,4 +497,132 @@ fn cli_end_to_end_bisect_priors_check_order_and_probe_cleanup() {
     assert_eq!(rep["orderFixes"][0]["rules"][0]["loadAfter"], "m08");
     // Probe cleaned up after session
     assert!(!root.join("Mods").join(PROBE_FOLDER).exists());
+
+    // 4. Resume flow: bisect without --pick stops with exit 2 after baseline; resume --pick 1 replays trial 1
+    let work_resume = dir.path().join("work-resume");
+    let first = Command::new(bin)
+        .args([
+            "bisect",
+            "--game",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--workdir",
+            work_resume.to_str().unwrap(),
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .env("FAKE_SCENARIO", "bisect_m05")
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&first.stderr).contains("--pick N"));
+
+    let resumed = Command::new(bin)
+        .args([
+            "resume",
+            "--workdir",
+            work_resume.to_str().unwrap(),
+            "--pick",
+            "1",
+            "--json",
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .env("FAKE_SCENARIO", "bisect_m05")
+        .output()
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&resumed.stderr).contains("1 trials of this run are recorded"));
+    let rep2: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(rep2["status"], "found");
+    assert_eq!(rep2["culprits"][0]["packageId"], "m05");
+
+    // Resuming an already-finished run fails cleanly with exit 2
+    let again = Command::new(bin)
+        .args(["resume", "--workdir", work_resume.to_str().unwrap()])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("no unfinished run"));
+}
+
+#[test]
+fn launcher_stop_handle_and_waylith_quiet_log() {
+    let _guard = game_test_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("RimWorld17");
+    fs::create_dir_all(&root).unwrap();
+    copy_fake_exe(&root.join("RimWorld.exe"));
+    let real_cfg = dir.path().join("Config");
+    fs::create_dir_all(&real_cfg).unwrap();
+    fs::write(real_cfg.join("Prefs.xml"), "<PrefsData />").unwrap();
+    let run_dir = dir.path().join("run");
+    fs::create_dir_all(&run_dir).unwrap();
+
+    // StopHandle::stop() mid-trial produces UNRESOLVED ("stopped"), not CRASH
+    std::env::set_var("FAKE_SCENARIO", "hang");
+    std::env::set_var("FAKE_PLAYER_LOG", dir.path().join("moved.log"));
+    let stop_handle = StopHandle::default();
+    let stopper_clone = stop_handle.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        stopper_clone.stop();
+    });
+    let mut launcher = GameLauncher::new(
+        Game::new(root.clone(), "1.6.4871 rev590"),
+        ModsConfig {
+            version: "1.6".to_string(),
+            active: Vec::new(),
+            known_expansions: Vec::new(),
+        },
+        run_dir.clone(),
+        real_cfg.clone(),
+        1.0,
+        20.0,
+        Duration::from_millis(40),
+        None,
+        stop_handle,
+    );
+    launcher.game.exe_override = Some(root.join("RimWorld.exe"));
+    let t = launcher
+        .run(vec![CORE.to_string(), PROBE_ID.to_string()], "hang", None)
+        .unwrap();
+    handle.join().unwrap();
+    assert_eq!(t.outcome, UNRESOLVED);
+    assert_eq!(t.excerpt, "stopped");
+
+    // Waylith 1.7 log_quiet gives up early when Player.log stays untouched
+    let untouched = dir.path().join("Logs").join("Player.log");
+    let mut w_launcher = GameLauncher::new(
+        Game::new(root, "1.7.4976 rev1043"),
+        ModsConfig {
+            version: "1.7".to_string(),
+            active: Vec::new(),
+            known_expansions: Vec::new(),
+        },
+        run_dir,
+        real_cfg,
+        1.0,
+        20.0,
+        Duration::from_millis(40),
+        None,
+        StopHandle::default(),
+    );
+    w_launcher.player_log = Some(untouched);
+    w_launcher.log_quiet = 0.4;
+    let tw = w_launcher
+        .run(vec![CORE.to_string(), PROBE_ID.to_string()], "quiet", None)
+        .unwrap();
+    assert_eq!(tw.outcome, UNRESOLVED);
+    assert!(
+        tw.excerpt.contains("wrote nothing to") && tw.excerpt.contains("may have moved its log")
+    );
+    assert!(tw.duration < 10.0);
 }

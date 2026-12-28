@@ -596,8 +596,12 @@ fn parse_since(since_opt: Option<&str>) -> Result<Option<f64>, UserError> {
     let Some(raw) = since_opt else {
         return Ok(None);
     };
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Ok(Some(dt.timestamp() as f64));
+    }
     let normalized = raw.replace(' ', "T");
-    let naive = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S")
+    let naive = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S"))
         .or_else(|_| NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M"))
         .or_else(|_| {
             NaiveDate::parse_from_str(raw, "%Y-%m-%d").map(|d| d.and_hms_opt(0, 0, 0).unwrap())
@@ -988,6 +992,16 @@ fn cmd_bisect(
                 "the copy of the save in {} is gone",
                 dir.display()
             ))));
+        }
+        if state
+            .get("finished")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let mut fields = Map::new();
+            fields.insert("finished".into(), json!(false));
+            fields.insert("status".into(), Value::Null);
+            resume::update(&dir, fields)?;
         }
         (dir, ch, cs)
     } else {
@@ -1505,12 +1519,6 @@ fn resume_run(
 
     let started = state.get("started").and_then(Value::as_str).unwrap_or("?");
     log_err(&format!("resuming the run started {started}"));
-    if finished {
-        let mut fields = Map::new();
-        fields.insert("finished".into(), json!(false));
-        fields.insert("status".into(), Value::Null);
-        resume::update(&run_dir, fields)?;
-    }
     cmd_bisect(saved, Some((run_dir, state)), stop_handle)
 }
 
