@@ -1,5 +1,30 @@
 # rimbisect progress
 
+State on 2027-01-01: version 1.0.0 is released as a standalone Rust binary (edition 2021,
+MSRV 1.85) with the embedded C# probe (`probe-src/Probe.cs`, `probe/Assemblies/RimbisectProbe.dll`),
+replacing the Python/PyInstaller packaging frozen at `0.4.1` on PyPI. Live read-only check of
+`rimbisect mods` against RimWorld `1.7.5041 rev1065` passes cleanly.
+
+Current branch (`feat/waylith-blame-suspects-and-cli`) adds:
+
+- Fixed `Probe.cs` `FramePattern` greedy dot capture on `.ctor`/`.cctor` stack frames (for
+  example `HarmonyMod.Main..cctor()` and `XmlExtensions.XmlMod..ctor(...)` in real 1.7 logs)
+  and rebuilt `RimbisectProbe.dll` against the 1.6 Managed assemblies.
+- Added Waylith/1.7 engine and logging wrapper prefixes (`UnityStubs.`, `Microsoft.`,
+  `Brutal.`, `Waylith.`, `Verse.Log.`) to `src/signature.rs` `FRAMEWORK` so unrelated 1.7
+  errors do not collapse onto `LogCategory.Error` or `Verse.Log.Error`, and fixed
+  `clean_method` so `Type..ctor` and `Type..cctor` keep the type name instead of
+  collapsing to `.ctor`/`.cctor`.
+- Added `--suspects ID[,ID]` on `rimbisect bisect` (prioritized ahead of Harmony blame and
+  `--priors`, falling back to full binary halving if innocent), persisted across `resume`,
+  sharing `parse_active_ids` with `--keep`.
+- Fixed `parse_vdf` escape handling (`\\` and `\"` in one pass), moved CLI arg validation
+  ahead of `preflight`, included logged errors on `NOT_REPRODUCED` reports, tightened
+  `resume --timeout` validation on unresolved inconclusive runs, added `About.xml`
+  `<loadBefore>`/`<loadAfter>` conflict reporting for `--check-order`, and consolidated
+  `report::build` call sites via `ReportContext`.
+- Clarified Linux/macOS binary status in `README.md`.
+
 State on 2026-10-13: version 0.3.0 is released, the Waylith/1.7 readiness release,
 built and verified live on this PC against RimWorld 1.7.4976 rev1043 (Steam
 `unstable` branch) and against a 1.6.4871 snapshot. Commit 5a068e6, CI green on the

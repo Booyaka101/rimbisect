@@ -269,6 +269,12 @@ pub fn build(p: &ReportParams<'_>) -> Value {
             win_list.join(", ")
         ));
     }
+    if !p.order_fixes.is_empty() {
+        notes.push(
+            "a load-order fix was found below; reordering avoids the error without removing those mods"
+                .to_string(),
+        );
+    }
     if !p.flaky.is_empty() {
         notes.push(
             "some mod lists gave different results on repeat runs; the result may be unreliable"
@@ -309,6 +315,7 @@ pub fn build(p: &ReportParams<'_>) -> Value {
                 "failingOrder": p.order.written(&fix.failing_order),
                 "passingOrder": p.order.written(&fix.passing_order),
                 "rules": rules,
+                "conflicts": fix.conflicts,
                 "xml": fix.xml,
                 "trials": fix.trials,
             })
@@ -527,6 +534,13 @@ pub fn render_text(report: &Value) -> String {
             out.push(format!("  passing order: {}", passing.join(" -> ")));
             for line in s(fix, "xml").lines() {
                 out.push(format!("  {line}"));
+            }
+            if let Some(conflicts) = fix.get("conflicts").and_then(Value::as_array) {
+                for conflict in conflicts.iter().filter_map(Value::as_str) {
+                    out.push(format!(
+                        "  note: conflicts with existing About.xml rule: {conflict}"
+                    ));
+                }
             }
         }
     }

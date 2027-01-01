@@ -119,6 +119,28 @@ impl VdfValue {
     }
 }
 
+fn unescape_vdf(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some(next @ ('\\' | '"')) => out.push(next),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Valve's KeyValues text format: quoted keys, quoted values, or nested `{ }` blocks.
 pub fn parse_vdf(text: &str) -> BTreeMap<String, VdfValue> {
     static TOK_RE: OnceLock<Regex> = OnceLock::new();
@@ -150,9 +172,9 @@ pub fn parse_vdf(text: &str) -> BTreeMap<String, VdfValue> {
                     .last_mut()
                     .unwrap()
                     .1
-                    .insert(k, VdfValue::Str(val.replace(r"\\", r"\")));
+                    .insert(k, VdfValue::Str(unescape_vdf(val)));
             } else {
-                pending_key = Some(val.to_string());
+                pending_key = Some(unescape_vdf(val));
             }
         }
     }

@@ -146,6 +146,9 @@ pub struct BisectArgs {
     /// PackageIds to load in every trial (Core and DLCs always are)
     #[arg(long, value_name = "ID[,ID]")]
     pub keep: Vec<String>,
+    /// PackageIds to test ahead of binary halving (falls back to all candidates if innocent)
+    #[arg(long, value_name = "ID[,ID]")]
+    pub suspects: Vec<String>,
     /// First try the list without mods changed after DATE, like 2026-09-01 or 2026-09-01T18:30
     #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
@@ -173,6 +176,7 @@ impl Default for BisectArgs {
             trial: TrialArgs::default(),
             pick: None,
             keep: Vec::new(),
+            suspects: Vec::new(),
             since: None,
             ignore_last_good: false,
             repeats: 1,
@@ -228,6 +232,8 @@ struct SavedArgs {
     timeout: Value,
     pick: Option<usize>,
     keep: Vec<String>,
+    #[serde(default)]
+    suspects: Vec<String>,
     since: Option<String>,
     ignore_last_good: bool,
     repeats: usize,
@@ -259,6 +265,7 @@ impl BisectArgs {
             timeout: clean_json_num(self.trial.timeout),
             pick: self.pick,
             keep: self.keep.clone(),
+            suspects: self.suspects.clone(),
             since: self.since.clone(),
             ignore_last_good: self.ignore_last_good,
             repeats: self.repeats,
@@ -311,6 +318,13 @@ impl BisectArgs {
         }
         if let Some(arr) = obj.get("keep").and_then(Value::as_array) {
             self.keep = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+        }
+        if let Some(arr) = obj.get("suspects").and_then(Value::as_array) {
+            self.suspects = arr
                 .iter()
                 .filter_map(Value::as_str)
                 .map(String::from)
@@ -622,9 +636,9 @@ fn parse_since(since_opt: Option<&str>) -> Result<Option<f64>, UserError> {
     Ok(Some(dt.timestamp() as f64))
 }
 
-fn parse_keep(setup: &Setup, extra: &[String]) -> Result<HashSet<String>, UserError> {
-    let mut keep: HashSet<String> = setup.order.official().into_iter().collect();
-    for entry in extra {
+fn parse_active_ids(setup: &Setup, raw: &[String], flag: &str) -> Result<Vec<String>, UserError> {
+    let mut out = Vec::new();
+    for entry in raw {
         for part in entry.split(',') {
             let pid = part.trim().to_lowercase();
             if pid.is_empty() {
@@ -632,12 +646,20 @@ fn parse_keep(setup: &Setup, extra: &[String]) -> Result<HashSet<String>, UserEr
             }
             if !setup.order.spelling.contains_key(&pid) {
                 return Err(UserError::new(format!(
-                    "--keep {pid}: not in the active mod list. `rimbisect mods` lists the packageIds."
+                    "{flag} {pid}: not in the active mod list. `rimbisect mods` lists the packageIds."
                 )));
             }
-            keep.insert(pid);
+            if !out.contains(&pid) {
+                out.push(pid);
+            }
         }
     }
+    Ok(out)
+}
+
+fn parse_keep(setup: &Setup, extra: &[String]) -> Result<HashSet<String>, UserError> {
+    let mut keep: HashSet<String> = setup.order.official().into_iter().collect();
+    keep.extend(parse_active_ids(setup, extra, "--keep")?);
     Ok(keep)
 }
 
@@ -843,6 +865,57 @@ fn finish_run(run_dir: &Path, status: &str) {
     }
 }
 
+struct ReportContext<'a> {
+    run_dir: &'a Path,
+    searched: usize,
+    crash_is_fail: bool,
+    settle: Option<f64>,
+    save: Option<&'a str>,
+    as_json: bool,
+}
+
+#[derive(Default)]
+struct ReportOutcome<'a> {
+    criterion: Option<&'a Criterion>,
+    trials: &'a [Trial],
+    causes: &'a [HashSet<String>],
+    base_fails: bool,
+    flaky: &'a [Value],
+    changed: Option<&'a [String]>,
+    changed_since: Option<&'a str>,
+    suspects: &'a [String],
+    order_fixes: &'a [OrderFix],
+    errors: &'a [ErrorGroup],
+}
+
+impl ReportContext<'_> {
+    fn emit(&self, setup: &Setup, status: &str, out: ReportOutcome<'_>) {
+        let rep = report::build(&ReportParams {
+            status,
+            run_dir: self.run_dir,
+            game: &setup.game,
+            config_path: &setup.config_path,
+            order: &setup.order,
+            criterion: out.criterion,
+            trials: out.trials,
+            searched: self.searched,
+            causes: out.causes,
+            base_fails: out.base_fails,
+            flaky: out.flaky,
+            changed: out.changed,
+            changed_since: out.changed_since,
+            suspects: out.suspects,
+            order_fixes: out.order_fixes,
+            errors: out.errors,
+            crash_is_fail: self.crash_is_fail,
+            settle: self.settle,
+            save: self.save,
+            warnings: &setup.warnings,
+        });
+        emit_report(&rep, self.run_dir, self.as_json);
+    }
+}
+
 fn emit_report(data: &Value, run_dir: &Path, as_json: bool) {
     let text = report::write_report(data, run_dir);
     if as_json {
@@ -938,7 +1011,6 @@ fn cmd_bisect(
             log_err,
         )?;
     }
-    preflight(&setup)?;
     let keep = parse_keep(&setup, &args.keep)?;
     let empty_excl = HashSet::new();
     let kept = setup.order.closure(&keep, &empty_excl);
@@ -953,6 +1025,19 @@ fn cmd_bisect(
         return Err(RunError::User(UserError::new(
             "every active mod is kept (Core, DLCs, --keep and what they need); there is nothing to search",
         )));
+    }
+    let user_suspects = parse_active_ids(&setup, &args.suspects, "--suspects")?;
+    let cand_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+    let unsearchable: Vec<&String> = user_suspects
+        .iter()
+        .filter(|pid| !cand_set.contains(pid.as_str()))
+        .collect();
+    if !unsearchable.is_empty() {
+        let names = setup.order.written(unsearchable);
+        setup.warnings.push(format!(
+            "--suspects ignored kept or official mod(s): {}",
+            names.join(", ")
+        ));
     }
     let initial_criterion = build_criterion(&args.trial)?;
     if args.pick.is_some() && initial_criterion.is_some() {
@@ -970,6 +1055,7 @@ fn cmd_bisect(
     } else {
         resolve_save_file(&mut args.trial.save)?
     };
+    preflight(&setup)?;
     log_err(&format!(
         "rimbisect {VERSION}: {} active mods, {} to search",
         setup.order.order.len(),
@@ -1072,29 +1158,26 @@ fn cmd_bisect(
                 "the full mod list did not reproduce {what} (baseline outcome {})",
                 baseline.outcome
             ));
-            let rep = report::build(&ReportParams {
-                status: report::NOT_REPRODUCED,
+            let logged = group_errors(&baseline.errors);
+            ReportContext {
                 run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: initial_criterion.as_ref(),
-                trials: journal.trials(),
                 searched: candidates.len(),
-                causes: &[],
-                base_fails: false,
-                flaky: &[],
-                changed: None,
-                changed_since: changed_since.as_deref(),
-                suspects: &[],
-                order_fixes: &[],
-                errors: &[],
                 crash_is_fail: args.crash_is_fail,
                 settle: Some(args.trial.settle),
                 save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+                as_json: args.common.json,
+            }
+            .emit(
+                &setup,
+                report::NOT_REPRODUCED,
+                ReportOutcome {
+                    criterion: initial_criterion.as_ref(),
+                    trials: journal.trials(),
+                    changed_since: changed_since.as_deref(),
+                    errors: &logged,
+                    ..ReportOutcome::default()
+                },
+            );
             finish_run(&run_dir, report::NOT_REPRODUCED);
             return Ok(Some(1));
         };
@@ -1109,12 +1192,9 @@ fn cmd_bisect(
         if error_texts.is_empty() && !baseline.excerpt.is_empty() {
             error_texts.push(baseline.excerpt.clone());
         }
-        suspects = rank_suspects(
-            &candidates,
-            &baseline.suspects_for(Some(&crit)),
-            priors.as_ref(),
-            &error_texts,
-        );
+        let mut seed_suspects = user_suspects.clone();
+        seed_suspects.extend(baseline.suspects_for(Some(&crit)));
+        suspects = rank_suspects(&candidates, &seed_suspects, priors.as_ref(), &error_texts);
         let steps = if candidates.len() > 1 {
             (candidates.len() as f64).log2().ceil() as usize
         } else {
@@ -1222,6 +1302,14 @@ fn cmd_bisect(
         Ok(None)
     })();
 
+    let ctx = ReportContext {
+        run_dir: &run_dir,
+        searched: candidates.len(),
+        crash_is_fail: args.crash_is_fail,
+        settle: Some(args.trial.settle),
+        save: args.trial.save.as_deref(),
+        as_json: args.common.json,
+    };
     match session_result {
         Ok(Some(code)) => Ok(code),
         Ok(None) => {
@@ -1230,57 +1318,42 @@ fn cmd_bisect(
             } else {
                 report::BASE_GAME_FAILS
             };
-            let rep = report::build(&ReportParams {
+            ctx.emit(
+                &setup,
                 status,
-                run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: active_criterion.as_ref(),
-                trials: &launcher.trials,
-                searched: candidates.len(),
-                causes: &causes,
-                base_fails,
-                flaky: &flaky,
-                changed: changed.as_deref(),
-                changed_since: changed_since.as_deref(),
-                suspects: &suspects,
-                order_fixes: &order_fixes,
-                errors: &[],
-                crash_is_fail: args.crash_is_fail,
-                settle: Some(args.trial.settle),
-                save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+                ReportOutcome {
+                    criterion: active_criterion.as_ref(),
+                    trials: &launcher.trials,
+                    causes: &causes,
+                    base_fails,
+                    flaky: &flaky,
+                    changed: changed.as_deref(),
+                    changed_since: changed_since.as_deref(),
+                    suspects: &suspects,
+                    order_fixes: &order_fixes,
+                    errors: &[],
+                },
+            );
             finish_run(&run_dir, status);
             Ok(if !causes.is_empty() { 0 } else { 1 })
         }
         Err(RunError::Interrupted) => {
             log_err("interrupted; the game has been closed. `rimbisect resume` goes on from here.");
-            let rep = report::build(&ReportParams {
-                status: report::INTERRUPTED,
-                run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: active_criterion.as_ref(),
-                trials: &launcher.trials,
-                searched: candidates.len(),
-                causes: &causes,
-                base_fails: false,
-                flaky: &flaky,
-                changed: changed.as_deref(),
-                changed_since: changed_since.as_deref(),
-                suspects: &suspects,
-                order_fixes: &order_fixes,
-                errors: &[],
-                crash_is_fail: args.crash_is_fail,
-                settle: Some(args.trial.settle),
-                save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+            ctx.emit(
+                &setup,
+                report::INTERRUPTED,
+                ReportOutcome {
+                    criterion: active_criterion.as_ref(),
+                    trials: &launcher.trials,
+                    causes: &causes,
+                    flaky: &flaky,
+                    changed: changed.as_deref(),
+                    changed_since: changed_since.as_deref(),
+                    suspects: &suspects,
+                    order_fixes: &order_fixes,
+                    ..ReportOutcome::default()
+                },
+            );
             Ok(130)
         }
         Err(RunError::Inconclusive(exc)) => {
@@ -1288,29 +1361,21 @@ fn cmd_bisect(
             setup
                 .warnings
                 .push(format!("{}. {}", exc.message, exc.advice));
-            let rep = report::build(&ReportParams {
-                status: report::INCONCLUSIVE,
-                run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: active_criterion.as_ref(),
-                trials: &launcher.trials,
-                searched: candidates.len(),
-                causes: &causes,
-                base_fails: false,
-                flaky: &flaky,
-                changed: changed.as_deref(),
-                changed_since: changed_since.as_deref(),
-                suspects: &suspects,
-                order_fixes: &order_fixes,
-                errors: &[],
-                crash_is_fail: args.crash_is_fail,
-                settle: Some(args.trial.settle),
-                save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+            ctx.emit(
+                &setup,
+                report::INCONCLUSIVE,
+                ReportOutcome {
+                    criterion: active_criterion.as_ref(),
+                    trials: &launcher.trials,
+                    causes: &causes,
+                    flaky: &flaky,
+                    changed: changed.as_deref(),
+                    changed_since: changed_since.as_deref(),
+                    suspects: &suspects,
+                    order_fixes: &order_fixes,
+                    ..ReportOutcome::default()
+                },
+            );
             finish_run(&run_dir, report::INCONCLUSIVE);
             Ok(1)
         }
@@ -1320,9 +1385,9 @@ fn cmd_bisect(
 
 fn cmd_check(mut args: CheckArgs, stop_handle: StopHandle) -> Result<i32, RunError> {
     let mut setup = load_setup(&args.common, args.trial.workdir.as_deref())?;
-    preflight(&setup)?;
     let criterion = build_criterion(&args.trial)?;
     let save = resolve_save_file(&mut args.trial.save)?;
+    preflight(&setup)?;
     let run_dir = new_run_dir(&setup.workdir)?;
     copy_save(save.as_deref(), &run_dir)?;
     let save_copy = args.trial.save.as_ref().map(|_| run_dir.join(SAVE_COPY));
@@ -1355,29 +1420,23 @@ fn cmd_check(mut args: CheckArgs, stop_handle: StopHandle) -> Result<i32, RunErr
         Ok(t) => t,
         Err(RunError::Interrupted) => {
             log_err("interrupted; the game has been closed");
-            let rep = report::build(&ReportParams {
-                status: report::INTERRUPTED,
+            ReportContext {
                 run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: criterion.as_ref(),
-                trials: &launcher.trials,
                 searched: 0,
-                causes: &[],
-                base_fails: false,
-                flaky: &[],
-                changed: None,
-                changed_since: None,
-                suspects: &[],
-                order_fixes: &[],
-                errors: &[],
                 crash_is_fail: false,
                 settle: Some(args.trial.settle),
                 save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+                as_json: args.common.json,
+            }
+            .emit(
+                &setup,
+                report::INTERRUPTED,
+                ReportOutcome {
+                    criterion: criterion.as_ref(),
+                    trials: &launcher.trials,
+                    ..ReportOutcome::default()
+                },
+            );
             return Ok(130);
         }
         Err(other) => return Err(other),
@@ -1399,29 +1458,24 @@ fn cmd_check(mut args: CheckArgs, stop_handle: StopHandle) -> Result<i32, RunErr
         report::CHECK_FAILED
     };
     let grouped = group_errors(&trial.errors);
-    let rep = report::build(&ReportParams {
-        status,
+    ReportContext {
         run_dir: &run_dir,
-        game: &setup.game,
-        config_path: &setup.config_path,
-        order: &setup.order,
-        criterion: criterion.as_ref(),
-        trials: &launcher.trials,
         searched: 0,
-        causes: &[],
-        base_fails: false,
-        flaky: &[],
-        changed: None,
-        changed_since: None,
-        suspects: &[],
-        order_fixes: &[],
-        errors: &grouped,
         crash_is_fail: false,
         settle: Some(args.trial.settle),
         save: args.trial.save.as_deref(),
-        warnings: &setup.warnings,
-    });
-    emit_report(&rep, &run_dir, args.common.json);
+        as_json: args.common.json,
+    }
+    .emit(
+        &setup,
+        status,
+        ReportOutcome {
+            criterion: criterion.as_ref(),
+            trials: &launcher.trials,
+            errors: &grouped,
+            ..ReportOutcome::default()
+        },
+    );
     Ok(if passed { 0 } else { 1 })
 }
 
@@ -1483,19 +1537,35 @@ fn resume_run(
             ))));
         }
     }
+    if let Some(req_timeout) = args.timeout {
+        if req_timeout < saved.trial.timeout {
+            return Err(RunError::User(UserError::new(format!(
+                "this run already gives each trial up to {} minutes; --timeout can only go up",
+                fmt_g(saved.trial.timeout)
+            ))));
+        }
+    }
     let trials = resume::read_trials(&run_dir.join(resume::TRIALS_FILE));
     let more = args.repeats.is_some_and(|r| r > saved.repeats);
-    if finished
-        && !more
-        && trials
-            .last()
-            .map(|t| t.outcome != UNRESOLVED)
-            .unwrap_or(false)
-    {
-        return Err(RunError::User(UserError::new(format!(
-            "the same options would stop this run the same way; resume it with --repeats higher than {}",
-            saved.repeats
-        ))));
+    let longer = args.timeout.is_some_and(|t| t > saved.trial.timeout);
+    let last_unresolved = trials
+        .last()
+        .map(|t| t.outcome == UNRESOLVED)
+        .unwrap_or(false);
+    if finished && !more {
+        if !last_unresolved {
+            return Err(RunError::User(UserError::new(format!(
+                "the same options would stop this run the same way; resume it with --repeats higher than {}",
+                saved.repeats
+            ))));
+        }
+        if !longer {
+            return Err(RunError::User(UserError::new(format!(
+                "the same options would stop this run the same way; resume it with --timeout higher than {} or --repeats higher than {}",
+                fmt_g(saved.trial.timeout),
+                saved.repeats
+            ))));
+        }
     }
     if let Some(req_pick) = args.pick {
         if let Some(existing) = saved.pick {

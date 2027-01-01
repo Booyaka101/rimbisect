@@ -6,7 +6,16 @@ use std::sync::OnceLock;
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
 
-const FRAMEWORK: [&str; 3] = ["System.", "UnityEngine.", "Mono."];
+const FRAMEWORK: [&str; 8] = [
+    "System.",
+    "UnityEngine.",
+    "UnityStubs.",
+    "Mono.",
+    "Microsoft.",
+    "Brutal.",
+    "Waylith.",
+    "Verse.Log.",
+];
 
 fn guid_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -130,7 +139,9 @@ fn clean_method(frame_target: &str) -> String {
     let no_dmd = dmd_re().replace_all(&no_gen, "$1");
     let no_harm = harmony_re().replace_all(&no_dmd, "");
     let parts: Vec<&str> = no_harm.split('.').collect();
-    let tail = if parts.len() >= 2 {
+    let tail = if parts.len() >= 3 && parts[parts.len() - 2].is_empty() {
+        parts[parts.len() - 3..].join(".")
+    } else if parts.len() >= 2 {
         parts[parts.len() - 2..].join(".")
     } else {
         parts.join(".")

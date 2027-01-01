@@ -408,6 +408,8 @@ fn install_and_vdf_detection() {
             .as_str(),
         Some(r"D:\SteamLibrary")
     );
+    let escaped = parse_vdf(r#""k" "a\\\"b\\c""#);
+    assert_eq!(escaped["k"].as_str(), Some("a\\\"b\\c"));
     let libs = library_with_app(vdf, "294100");
     assert_eq!(
         libs,
@@ -587,6 +589,24 @@ fn signatures_harmony_and_waylith_fixtures() {
         ..Criterion::default()
     };
     assert!(regex_crit.line_matches(xml_line));
+
+    // Waylith 1.7 engine and Verse.Log wrapper frames are skipped in signatures
+    let waylith_err = "\
+Lib.Harmony could not be initialized: System.PlatformNotSupportedException: CoreCLR 10
+    at Brutal.Logging.LogCategory.Error(String message) [0x0]
+    at Verse.Log.Error(String text) [0x1C]
+    at Microsoft.Extensions.Logging.Logger.Log(String text) [0x0]
+    at Waylith.Graphics.GraphicsDevice.CreateInstance() [0x0]
+    at HarmonyMod.Main..cctor() [0x1BC]";
+    assert_eq!(
+        signature_of(waylith_err),
+        "System.PlatformNotSupportedException | Main..cctor"
+    );
+    let ctor_err = "Bad mod: System.NullReferenceException: boom\n    at XmlExtensions.XmlMod..ctor(ModContentPack content)";
+    assert_eq!(
+        signature_of(ctor_err),
+        "System.NullReferenceException | XmlMod..ctor"
+    );
 }
 
 #[test]
@@ -891,6 +911,42 @@ fn topological_load_order_ddmin() {
     assert!(
         format_load_after_xml(&[("a".to_string(), "b".to_string())], Some(&sp))
             .contains("<li>Author.B</li>")
+    );
+
+    // Detect conflicting About.xml loadBefore/loadAfter rules
+    let mut conflict_order = make_order(4, &[]);
+    conflict_order
+        .mods
+        .get_mut("m01")
+        .unwrap()
+        .load_before
+        .push("m03".to_string());
+    conflict_order
+        .mods
+        .get_mut("m03")
+        .unwrap()
+        .load_after
+        .push("m01".to_string());
+    let conflict_fix = debug_load_order(
+        &conflict_order,
+        &subset3,
+        |mods| -> Result<bool, ()> {
+            let p1 = mods.iter().position(|x| x == "m01").unwrap();
+            let p3 = mods.iter().position(|x| x == "m03").unwrap();
+            Ok(p1 < p3)
+        },
+        &keep,
+        &empty,
+        4,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        conflict_fix.conflicts,
+        vec![
+            "m01 declares <loadBefore>m03</loadBefore>".to_string(),
+            "m03 declares <loadAfter>m01</loadAfter>".to_string(),
+        ]
     );
 }
 

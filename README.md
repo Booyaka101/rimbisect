@@ -77,11 +77,13 @@ You need Windows, and RimWorld 1.6 or 1.7 from Steam.
 
 Download `rimbisect.exe` from the
 [latest GitHub release](https://github.com/Booyaka101/rimbisect/releases/latest) (along with
-`SHA256SUMS.txt` and Linux/macOS binaries). It is a single standalone Rust binary with the
+`SHA256SUMS.txt`). It is a single standalone Rust binary with the
 C# `rimbisect-probe` mod embedded inside and no runtime dependencies. Double-click it and it
 asks what it needs to know, or run it from a terminal with the commands below (in
 PowerShell, from its folder, that is `.\rimbisect.exe bisect`). The exe isn't signed, so
 Windows SmartScreen may warn about it the first time ("More info", then "Run anyway").
+Linux and macOS binaries are also attached to releases, though automatic Steam/config path
+discovery and live RimWorld runs are currently Windows only.
 
 To build from source with Rust 1.85 or newer:
 
@@ -466,6 +468,7 @@ and `bisect` these:
 | --- | --- |
 | `--pick N` | Hunt error N from the full list's errors without asking |
 | `--keep ID[,ID]` | Load these packageIds in every trial. Core and DLCs always are |
+| `--suspects ID[,ID]` | Test these packageIds ahead of binary halving (falls back to all candidates if innocent) |
 | `--since DATE` | First try the list without mods changed after DATE, like `2026-09-01` |
 | `--ignore-last-good` | Don't try the mods changed since the last good run first |
 | `--repeats N` | Run a passing list up to N times, for errors that come and go |
@@ -509,7 +512,8 @@ running, `130` when interrupted.
 - Settings of mods that keep them outside `Config` (other than HugsLib) are not copied,
   so those mods run with their defaults.
 - For a multi-mod cause of 2 to 4 mods, `--check-order` tests topological load-order
-  swaps and emits minimal `<loadAfter>` XML rules when reordering avoids the error;
+  swaps and emits minimal `<loadAfter>` XML rules when reordering avoids the error (noting
+  any conflicting `<loadBefore>`/`<loadAfter>` declarations in `About.xml`);
   without `--check-order` rimbisect keeps the player's load order unchanged.
 - RimWorld has to be closed while it runs, and the machine is busy the whole time.
 
