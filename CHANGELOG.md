@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.1.0 - 2027-01-01
+
+RimWorld 1.7 Waylith and constructor stack-frame fixes, `--suspects`, and CLI/reporting
+tightening.
+
+- Fixed `Probe.cs` `FramePattern` so `Type..ctor(...)` and `Type..cctor(...)` stack frames
+  capture the declaring type and `.ctor`/`.cctor` method accurately instead of swallowing
+  the first dot; rebuilt `probe/Assemblies/RimbisectProbe.dll` against RimWorld 1.6
+  Managed assemblies.
+- Added `UnityStubs.`, `Microsoft.`, `Brutal.`, `Waylith.`, and `Verse.Log.` to
+  `src/signature.rs` `FRAMEWORK` so unrelated 1.7 errors do not collapse onto logging or
+  engine wrapper frames, and fixed `clean_method` so `Type..ctor` and `Type..cctor` keep
+  the class name.
+- Added `--suspects ID[,ID]` on `rimbisect bisect` to test nominated packageIds ahead of
+  Harmony blame and `--priors`, falling back to full binary halving if innocent, and
+  persisted them across `resume`.
+- Validated CLI flags (`--keep`, `--suspects`, `--match`/`--match-text`/`--slower-than`,
+  `--pick`, `--since`, `--priors`, `--save`) before `preflight` and game-lock acquisition.
+- Included `errorsLogged` in `NOT_REPRODUCED` reports so missed `--match`/`--match-text`
+  runs show what the game logged.
+- Tightened `resume --timeout` validation to reject values below the saved timeout and
+  require a higher `--timeout` or `--repeats` when retrying an unresolved inconclusive run.
+- Reported conflicting `About.xml` `<loadBefore>`/`<loadAfter>` declarations (including
+  `_steam` base-ID matching) alongside `--check-order` fixes and added a summary note
+  when a load-order fix is found.
+- Handled `\\` and `\"` escapes in one pass in `parse_vdf`.
+- Consolidated repeated `report::build` call sites in `src/cli.rs` via `ReportContext`.
+- Updated `PROGRESS.md` and clarified in `README.md` that automatic Steam/config discovery
+  and live runs are currently Windows only.
+
 ## 1.0.0 - 2026-12-29
 
 Ported the `rimbisect` CLI from Python and PyInstaller to a single standalone Rust binary

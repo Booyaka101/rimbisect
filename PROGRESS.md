@@ -5,7 +5,7 @@ MSRV 1.85) with the embedded C# probe (`probe-src/Probe.cs`, `probe/Assemblies/R
 replacing the Python/PyInstaller packaging frozen at `0.4.1` on PyPI. Live read-only check of
 `rimbisect mods` against RimWorld `1.7.5041 rev1065` passes cleanly.
 
-Current branch (`feat/waylith-blame-suspects-and-cli`) adds:
+Target release `1.1.0` on branch `feat/waylith-blame-suspects-and-cli` (PR #15) adds:
 
 - Fixed `Probe.cs` `FramePattern` greedy dot capture on `.ctor`/`.cctor` stack frames (for
   example `HarmonyMod.Main..cctor()` and `XmlExtensions.XmlMod..ctor(...)` in real 1.7 logs)

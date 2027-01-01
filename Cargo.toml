@@ -1,6 +1,6 @@
 [package]
 name = "rimbisect"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Find the RimWorld mod, or combination of mods, behind an error by relaunching the game on halves of your load order."
