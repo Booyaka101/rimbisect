@@ -969,6 +969,15 @@ fn report_notes_and_tail_rewrite() {
     t2.ticks = Some(90);
 
     let causes = vec![["m01".to_string()].into_iter().collect()];
+    let order_fixes = vec![rimbisect::modlist::OrderFix {
+        failing_order: vec!["m01".to_string(), "m03".to_string()],
+        passing_order: vec!["m03".to_string(), "m01".to_string()],
+        rules: vec![("m01".to_string(), "m03".to_string())],
+        conflicts: vec!["m01 declares <loadBefore>m03</loadBefore>".to_string()],
+        xml: "<!-- About/About.xml for m01 -->\n<loadAfter>\n  <li>m03</li>\n</loadAfter>"
+            .to_string(),
+        trials: 1,
+    }];
     let data = report::build(&ReportParams {
         status: report::FOUND,
         run_dir: dir.path(),
@@ -984,7 +993,7 @@ fn report_notes_and_tail_rewrite() {
         changed: None,
         changed_since: None,
         suspects: &[],
-        order_fixes: &[],
+        order_fixes: &order_fixes,
         errors: &[ErrorGroup {
             signature: "sig".to_string(),
             example: "Could not find X".to_string(),
@@ -1008,10 +1017,20 @@ fn report_notes_and_tail_rewrite() {
     assert!(notes.iter().any(|n| n.contains("Dialog_Welcome")));
     assert!(notes
         .iter()
+        .any(|n| n.contains("load-order fix was found below")));
+    assert!(notes
+        .iter()
         .any(|n| n.contains("still happens with only the kept mods loaded")));
     let txt = report::render_text(&data);
     assert!(txt.contains("https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077"));
     assert!(txt.contains("made for 1.4, 1.5, not 1.6"));
+    assert!(txt.contains(
+        "conflicts with existing About.xml rule: m01 declares <loadBefore>m03</loadBefore>"
+    ));
+    assert_eq!(
+        data["orderFixes"][0]["conflicts"][0],
+        "m01 declares <loadBefore>m03</loadBefore>"
+    );
 
     // Tail rewrite and shrink handling
     let log_file = dir.path().join("Player.log");

@@ -1551,7 +1551,7 @@ fn resume_run(
     let last_unresolved = trials
         .last()
         .map(|t| t.outcome == UNRESOLVED)
-        .unwrap_or(false);
+        .unwrap_or(true);
     if finished && !more {
         if !last_unresolved {
             return Err(RunError::User(UserError::new(format!(
