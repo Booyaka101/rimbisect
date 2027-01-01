@@ -1144,3 +1144,119 @@ fn journal_replays_drops_corrupt_tail_and_checks_staleness() {
     state_v["version"] = json!("0.1.0");
     assert!(resume::check_unchanged(&state_v, &game, &order, &mut warnings, |_| {}).is_err());
 }
+
+#[test]
+fn log_cap_diagnostics_offline_errors_and_run_cleanup() {
+    use rimbisect::resume::{clean_runs, list_runs};
+    use rimbisect::signature::{parse_player_log_errors, suggested_match_text};
+    use rimbisect::trial::copy_log_capped;
+
+    let dir = tempdir().unwrap();
+
+    // 1. copy_log_capped preserves head + tail with truncation marker
+    let big = dir.path().join("big.log");
+    let capped = dir.path().join("capped.log");
+    let content = format!("{}{}{}", "A".repeat(100), "M".repeat(200), "Z".repeat(100));
+    fs::write(&big, &content).unwrap();
+    copy_log_capped(&big, &capped, 100).unwrap();
+    let out = fs::read_to_string(&capped).unwrap();
+    assert!(out.starts_with(&"A".repeat(50)));
+    assert!(out.contains("truncated 300 bytes"));
+    assert!(out.ends_with(&"Z".repeat(50)));
+
+    // Small file copies unchanged
+    let small = dir.path().join("small.log");
+    let small_copy = dir.path().join("small-copy.log");
+    fs::write(&small, "hello").unwrap();
+    copy_log_capped(&small, &small_copy, 100).unwrap();
+    assert_eq!(fs::read_to_string(&small_copy).unwrap(), "hello");
+
+    // 2. parse_player_log_errors works on the real 1.7 Waylith fixture and 1.6 Unity lines
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures");
+    let err_raw = fs::read_to_string(fixtures.join("player17-erroring.log")).unwrap();
+    let parsed_17 = parse_player_log_errors(&err_raw);
+    let grouped_17 = group_errors(&parsed_17);
+    assert!(!grouped_17.is_empty());
+    assert!(
+        grouped_17
+            .iter()
+            .any(|g| g.headline().contains("Harmony")
+                || g.headline().contains("rimbisectNoSuchField"))
+    );
+
+    let unity_log = "Mono path[0] = 'foo'\nXML error: <badField>1</badField> doesn't correspond to any field in type ThingDef\nSystem.NullReferenceException: Object reference not set\n  at MyMod.Foo.Bar ()\n";
+    let grouped_16 = group_errors(&parse_player_log_errors(unity_log));
+    assert_eq!(grouped_16.len(), 2);
+    assert_eq!(
+        suggested_match_text("XML error: <badField>1</badField> doesn't correspond"),
+        "<badField>1</badField> doesn't correspond"
+    );
+
+    // 3. LoadOrder::diagnostics reports outdated supportedVersions and soft load-order inversions
+    let mut order = make_order(3, &[]);
+    order.mods.get_mut("m00").unwrap().supported_versions = vec!["1.5".to_string()];
+    order
+        .mods
+        .get_mut("m00")
+        .unwrap()
+        .load_after
+        .push("m02".to_string());
+    order
+        .mods
+        .get_mut("m02")
+        .unwrap()
+        .load_before
+        .push("m00".to_string());
+    let diags = order.diagnostics("1.7");
+    assert!(diags.iter().any(|d| d.contains("supportedVersions 1.5")));
+    assert!(diags.iter().any(|d| d.contains("declares loadAfter")));
+    assert_eq!(
+        diags
+            .iter()
+            .filter(|d| d.contains("loadAfter") || d.contains("loadBefore"))
+            .count(),
+        1
+    );
+
+    // 4. list_runs and clean_runs keep unfinished runs and newest N finished runs
+    let runs_dir = dir.path().join("runs");
+    let mk = |name: &str, finished: bool, status: &str| {
+        let p = runs_dir.join(name);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(
+            p.join("run.json"),
+            serde_json::to_string(&json!({
+                "started": "2027-01-01T00:00:00",
+                "finished": finished,
+                "status": status,
+                "args": {},
+                "mods": {},
+                "game": "1.7",
+                "changed": null,
+                "changedSince": null
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        p
+    };
+    let old_fin = mk("2027-01-01_00-00-01", true, "found");
+    let mid_fin = mk("2027-01-01_00-00-02", true, "found");
+    let new_fin = mk("2027-01-01_00-00-03", true, "found");
+    let active = mk("2027-01-01_00-00-00", false, "unfinished");
+
+    assert_eq!(list_runs(&runs_dir).len(), 4);
+    let preview = clean_runs(&runs_dir, 2, true).unwrap();
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].name, "2027-01-01_00-00-01");
+    assert!(old_fin.exists());
+
+    let deleted = clean_runs(&runs_dir, 2, false).unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert!(!old_fin.exists());
+    assert!(mid_fin.exists());
+    assert!(new_fin.exists());
+    assert!(active.exists());
+}

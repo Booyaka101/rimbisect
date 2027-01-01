@@ -82,8 +82,9 @@ C# `rimbisect-probe` mod embedded inside and no runtime dependencies. Double-cli
 asks what it needs to know, or run it from a terminal with the commands below (in
 PowerShell, from its folder, that is `.\rimbisect.exe bisect`). The exe isn't signed, so
 Windows SmartScreen may warn about it the first time ("More info", then "Run anyway").
-Linux and macOS binaries are also attached to releases, though automatic Steam/config path
-discovery and live RimWorld runs are currently Windows only.
+Linux and macOS binaries are also attached to releases and include Steam, config, executable,
+and `pgrep` discovery targeting standard installs; live RimWorld runs are currently verified
+on Windows only (1.6 and 1.7).
 
 To build from source with Rust 1.85 or newer:
 
@@ -440,7 +441,10 @@ Windows job object, so it also closes if rimbisect is killed or its window is cl
 | `rimbisect bisect` | Find the mods behind an error |
 | `rimbisect resume [RUN_FOLDER]` | Go on with the newest unfinished run, or the one given |
 | `rimbisect check` | Run the full list once; if it gets through, save it as the last good state |
-| `rimbisect mods` | Show the mod list the way rimbisect reads it, with warnings |
+| `rimbisect mods` | Show the mod list the way rimbisect reads it, with version, order, and dependency warnings |
+| `rimbisect errors [LOG_FILE]` | Read a `Player.log` offline and group errors with suggested `--match-text` hints |
+| `rimbisect runs` | List recorded runs newest first with status, trial count, size, and culprits |
+| `rimbisect clean` | Remove old finished run folders while keeping unfinished runs and the newest N finished |
 
 `bisect`, `check` and `mods` take these:
 
@@ -475,6 +479,16 @@ and `bisect` these:
 | `--crash-is-fail` | Count a crash, early exit or failed map as the problem |
 | `--priors JSON` | Def-owner and patch-target priors JSON exported by `rimpatch --export-priors` |
 | `--check-order` | For multi-mod causes of 2 to 4 mods, test load-order swaps and emit minimal `<loadAfter>` XML |
+| `--dry-run` | Validate flags, resolve suspects/changed mods, and print the plan without launching RimWorld |
+
+`runs`, `clean` and `errors`:
+
+| Command / Option | Description |
+| --- | --- |
+| `runs --workdir PATH` / `--json` | List runs from PATH instead of the default data dir |
+| `clean --keep N` | Keep the N newest finished runs (default 5); unfinished runs are never removed |
+| `clean --dry-run` / `--workdir PATH` / `--json` | Preview removals without deleting folders |
+| `errors [LOG_FILE] --game PATH` / `--json` | Inspect a specific log or pick 1.6 vs 1.7 default `Player.log` offline |
 
 `resume` goes on with the game, mod list and options the run started with, and takes
 these:

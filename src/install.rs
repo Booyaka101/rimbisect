@@ -13,7 +13,23 @@ use crate::xml::decode_bytes;
 
 pub const APP_ID: &str = "294100";
 /// 1.6 and earlier run RimWorldWin64.exe on Unity; 1.7 on the Waylith engine runs RimWorld.exe.
-pub const EXE_NAMES: [&str; 2] = ["RimWorldWin64.exe", "RimWorld.exe"];
+/// Linux and macOS entries cover standard Steam builds and Waylith candidate names.
+pub const EXE_NAMES: [&str; 6] = [
+    "RimWorldWin64.exe",
+    "RimWorld.exe",
+    "RimWorldLinux",
+    "RimWorld",
+    "RimWorldMac.app/Contents/MacOS/RimWorldMac",
+    "RimWorld.app/Contents/MacOS/RimWorld",
+];
+
+pub const STEAM_PROCESS_NAMES: &[&str] = if cfg!(windows) {
+    &["steam.exe"]
+} else if cfg!(target_os = "macos") {
+    &["steam_osx"]
+} else {
+    &["steam"]
+};
 
 pub fn find_exe(root: &Path) -> Option<&'static str> {
     EXE_NAMES.into_iter().find(|name| root.join(name).is_file())
@@ -187,13 +203,41 @@ pub fn parse_vdf(text: &str) -> BTreeMap<String, VdfValue> {
 }
 
 pub fn steam_root() -> Option<PathBuf> {
-    if let Some(path) = steam_root_from_registry() {
-        return Some(path);
+    #[cfg(windows)]
+    {
+        if let Some(path) = steam_root_from_registry() {
+            return Some(path);
+        }
+        let pf86 = std::env::var("ProgramFiles(x86)")
+            .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+        let default = PathBuf::from(pf86).join("Steam");
+        default.is_dir().then_some(default)
     }
-    let pf86 = std::env::var("ProgramFiles(x86)")
-        .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
-    let default = PathBuf::from(pf86).join("Steam");
-    default.is_dir().then_some(default)
+    #[cfg(target_os = "macos")]
+    {
+        let _ = steam_root_from_registry();
+        let default = home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("Steam");
+        default.is_dir().then_some(default)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = steam_root_from_registry();
+        let home = home_dir();
+        let candidates = [
+            home.join(".local").join("share").join("Steam"),
+            home.join(".steam").join("steam"),
+            home.join(".var")
+                .join("app")
+                .join("com.valvesoftware.Steam")
+                .join(".local")
+                .join("share")
+                .join("Steam"),
+        ];
+        candidates.into_iter().find(|p| p.is_dir())
+    }
 }
 
 /// Library paths from libraryfolders.vdf, with libraries listing `app_id` first.
@@ -271,21 +315,106 @@ pub fn find_game(explicit: Option<&Path>) -> Result<Game, UserError> {
 }
 
 pub fn default_config_dir() -> PathBuf {
-    home_dir()
-        .join("AppData")
-        .join("LocalLow")
-        .join("Ludeon Studios")
-        .join("RimWorld by Ludeon Studios")
-        .join("Config")
+    #[cfg(target_os = "macos")]
+    {
+        home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("RimWorld")
+            .join("Config")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".config"));
+        let unity = base
+            .join("unity3d")
+            .join("Ludeon Studios")
+            .join("RimWorld by Ludeon Studios")
+            .join("Config");
+        let waylith = base
+            .join("Ludeon Studios")
+            .join("RimWorld by Ludeon Studios")
+            .join("Config");
+        if !unity.is_dir() && waylith.is_dir() {
+            waylith
+        } else {
+            unity
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        home_dir()
+            .join("AppData")
+            .join("LocalLow")
+            .join("Ludeon Studios")
+            .join("RimWorld by Ludeon Studios")
+            .join("Config")
+    }
 }
 
-/// Where 1.7 writes its log: Logs\Player.log next to the player's Config folder.
+pub fn default_workdir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(home_dir)
+            .join("rimbisect")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("rimbisect")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".local").join("share"))
+            .join("rimbisect")
+    }
+}
+
+/// Where 1.7 writes its log: Logs/Player.log next to the player's Config folder.
 pub fn default_player_log() -> PathBuf {
     default_config_dir()
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join("Logs")
         .join("Player.log")
+}
+
+/// Candidate Player.log paths ordered newest-engine first for offline inspection.
+pub fn candidate_player_logs(game: Option<&Game>) -> Vec<PathBuf> {
+    let parent = default_config_dir()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let waylith = parent.join("Logs").join("Player.log");
+    let unity = if cfg!(target_os = "macos") {
+        home_dir()
+            .join("Library")
+            .join("Logs")
+            .join("Ludeon Studios")
+            .join("RimWorld by Ludeon Studios")
+            .join("Player.log")
+    } else {
+        parent.join("Player.log")
+    };
+    if game.is_some_and(|g| !g.waylith()) {
+        vec![unity, waylith]
+    } else {
+        vec![waylith, unity]
+    }
 }
 
 pub fn process_running(image: &str) -> Option<bool> {

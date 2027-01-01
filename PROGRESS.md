@@ -23,7 +23,13 @@ Target release `1.1.0` on branch `feat/waylith-blame-suspects-and-cli` (PR #15) 
   `resume --timeout` validation on unresolved inconclusive runs, added `About.xml`
   `<loadBefore>`/`<loadAfter>` conflict reporting for `--check-order`, and consolidated
   `report::build` call sites via `ReportContext`.
-- Clarified Linux/macOS binary status in `README.md`.
+- Clarified Linux/macOS binary status in `README.md`, added standard Linux/macOS Steam,
+  config, executable, workdir, and `pgrep` discovery, added `--dry-run`, `errors`, `runs`,
+  `clean`, `rimbisect mods` version/order diagnostics, `Probe.cs` closure/nested-type blame,
+  and 64 MiB capped `Player.log` copies.
+- Removed stale gitignored Python build/cache artifacts (`src/rimbisect/`, `build/`, `dist/`,
+  `.pytest_cache/`, `.ruff_cache/`, `tests/__pycache__/`), dropped frozen `pypi` tracking
+  from `.github/readme-spec.json`, and added GitHub repository topics.
 
 State on 2026-10-13: version 0.3.0 is released, the Waylith/1.7 readiness release,
 built and verified live on this PC against RimWorld 1.7.4976 rev1043 (Steam

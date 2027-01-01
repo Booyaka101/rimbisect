@@ -7,28 +7,40 @@ tightening.
 
 - Fixed `Probe.cs` `FramePattern` so `Type..ctor(...)` and `Type..cctor(...)` stack frames
   capture the declaring type and `.ctor`/`.cctor` method accurately instead of swallowing
-  the first dot; rebuilt `probe/Assemblies/RimbisectProbe.dll` against RimWorld 1.6
-  Managed assemblies.
+  the first dot, extended `FramePattern` and `ResolveType` for compiler-generated
+  closure/iterator nested types (`Type+<>c`), and rebuilt `probe/Assemblies/RimbisectProbe.dll`
+  against RimWorld 1.6 Managed assemblies.
 - Added `UnityStubs.`, `Microsoft.`, `Brutal.`, `Waylith.`, and `Verse.Log.` to
   `src/signature.rs` `FRAMEWORK` so unrelated 1.7 errors do not collapse onto logging or
   engine wrapper frames, and fixed `clean_method` so `Type..ctor` and `Type..cctor` keep
   the class name.
-- Added `--suspects ID[,ID]` on `rimbisect bisect` to test nominated packageIds ahead of
-  Harmony blame and `--priors`, falling back to full binary halving if innocent, and
-  persisted them across `resume`.
+- Added `--suspects ID[,ID]` and `--dry-run` on `rimbisect bisect` (`--suspects` tests
+  nominated packageIds ahead of Harmony blame and `--priors`, falling back to full binary
+  halving if innocent, and persists across `resume`; `--dry-run` validates inputs and
+  prints the plan without launching RimWorld).
+- Added `rimbisect errors [LOG_FILE]` (offline Unity 1.6 / Waylith 1.7 `Player.log` error
+  grouper with `--match-text` hints), `rimbisect runs`, and `rimbisect clean --keep N`.
+- Added outdated `supportedVersions` and violated `<loadAfter>`/`<loadBefore>` diagnostics
+  to `rimbisect mods`.
+- Capped copied Waylith `Player.log` snapshots at 64 MiB (head + tail halves with a
+  truncation marker) so frame-loop floods cannot exhaust disk space.
+- Added Linux and macOS Steam, config, executable, workdir (`XDG_DATA_HOME` /
+  `Application Support`), and `pgrep` process discovery targeting standard installs
+  (live RimWorld runs remain verified on Windows only).
 - Validated CLI flags (`--keep`, `--suspects`, `--match`/`--match-text`/`--slower-than`,
   `--pick`, `--since`, `--priors`, `--save`) before `preflight` and game-lock acquisition.
 - Included `errorsLogged` in `NOT_REPRODUCED` reports so missed `--match`/`--match-text`
   runs show what the game logged.
 - Tightened `resume --timeout` validation to reject values below the saved timeout and
-  require a higher `--timeout` or `--repeats` when retrying an unresolved inconclusive run.
+  require a higher `--timeout` or `--repeats` when retrying an unresolved inconclusive run
+  (including empty `trials.jsonl` inconclusive runs).
 - Reported conflicting `About.xml` `<loadBefore>`/`<loadAfter>` declarations (including
   `_steam` base-ID matching) alongside `--check-order` fixes and added a summary note
   when a load-order fix is found.
 - Handled `\\` and `\"` escapes in one pass in `parse_vdf`.
 - Consolidated repeated `report::build` call sites in `src/cli.rs` via `ReportContext`.
-- Updated `PROGRESS.md` and clarified in `README.md` that automatic Steam/config discovery
-  and live runs are currently Windows only.
+- Updated `PROGRESS.md`, `README.md`, and `.github/readme-spec.json` (dropped frozen
+  `pypi` telemetry tracking for `0.4.1`).
 
 ## 1.0.0 - 2026-12-29
 

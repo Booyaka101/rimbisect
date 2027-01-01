@@ -705,6 +705,86 @@ fn cli_end_to_end_bisect_priors_check_order_and_probe_cleanup() {
         .unwrap();
     assert_eq!(same_to.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&same_to.stderr).contains("--timeout higher than 10"));
+
+    // 9. bisect --dry-run prints plan without launching RimWorld or creating a run folder
+    let work_dry = dir.path().join("work-dry");
+    let dry_out = Command::new(bin)
+        .args([
+            "bisect",
+            "--game",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--workdir",
+            work_dry.to_str().unwrap(),
+            "--suspects",
+            "m05",
+            "--match-text",
+            "Widget_12",
+            "--dry-run",
+            "--json",
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .output()
+        .unwrap();
+    assert!(
+        dry_out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_rep: Value = serde_json::from_slice(&dry_out.stdout).unwrap();
+    assert_eq!(dry_rep["dryRun"], true);
+    assert_eq!(dry_rep["searchedMods"], 10);
+    assert_eq!(dry_rep["suspects"][0], "m05");
+    assert!(!work_dry.join("runs").exists());
+
+    // 10. runs & clean subcommands inspect and prune finished runs cleanly
+    let runs_out = Command::new(bin)
+        .args([
+            "runs",
+            "--workdir",
+            work_nomatch.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(runs_out.status.success());
+    let runs_json: Value = serde_json::from_slice(&runs_out.stdout).unwrap();
+    assert_eq!(runs_json.as_array().unwrap().len(), 2);
+
+    let clean_out = Command::new(bin)
+        .args([
+            "clean",
+            "--workdir",
+            work_nomatch.to_str().unwrap(),
+            "--keep",
+            "1",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(clean_out.status.success());
+    let clean_json: Value = serde_json::from_slice(&clean_out.stdout).unwrap();
+    assert_eq!(clean_json["removed"].as_array().unwrap().len(), 1);
+
+    // 11. errors subcommand inspects the real 1.7 Waylith log offline
+    let fixture_log = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("player17-erroring.log");
+    let err_out = Command::new(bin)
+        .args(["errors", fixture_log.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        err_out.status.success(),
+        "errors failed: {}",
+        String::from_utf8_lossy(&err_out.stderr)
+    );
+    let err_json: Value = serde_json::from_slice(&err_out.stdout).unwrap();
+    assert!(!err_json["errors"].as_array().unwrap().is_empty());
 }
 
 #[test]

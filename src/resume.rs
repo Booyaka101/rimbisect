@@ -381,3 +381,146 @@ pub fn latest_unfinished(runs: &Path) -> Option<PathBuf> {
         .unwrap_or(false);
     (!finished).then_some(dir)
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RunSummary {
+    pub name: String,
+    pub path: String,
+    pub started: String,
+    pub status: String,
+    pub finished: bool,
+    pub trials: usize,
+    pub total_seconds: f64,
+    pub culprits: Vec<String>,
+    pub size_bytes: u64,
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    total += meta.len();
+                }
+            }
+        }
+    }
+    total
+}
+
+/// All runs under `runs_dir`, newest first.
+pub fn list_runs(runs_dir: &Path) -> Vec<RunSummary> {
+    if !runs_dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(runs_dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .filter(|p| p.join(RUN_FILE).is_file())
+        .collect();
+    dirs.sort();
+    dirs.reverse();
+
+    let mut out = Vec::new();
+    for dir in dirs {
+        let state = read_opt(&dir);
+        if state.as_object().is_none_or(|m| m.is_empty()) {
+            continue;
+        }
+        let report_val = fs::read_to_string(dir.join("report.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let finished = state
+            .get("finished")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let status = state
+            .get("status")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                report_val
+                    .as_ref()
+                    .and_then(|r| r.get("status"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or(if finished { "finished" } else { "unfinished" })
+            .to_string();
+        let trials_vec = read_trials(&dir.join(TRIALS_FILE));
+        let trials = report_val
+            .as_ref()
+            .and_then(|r| r.get("trials"))
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(trials_vec.len());
+        let total_seconds = report_val
+            .as_ref()
+            .and_then(|r| r.get("totalSeconds"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| trials_vec.iter().map(|t| t.duration).sum());
+        let culprits = report_val
+            .as_ref()
+            .and_then(|r| r.get("culprits"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|c| c.get("packageId").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(RunSummary {
+            name: dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: dir.to_string_lossy().into_owned(),
+            started: state
+                .get("started")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .replace('T', " "),
+            status,
+            finished,
+            trials,
+            total_seconds,
+            culprits,
+            size_bytes: dir_size(&dir),
+        });
+    }
+    out
+}
+
+/// Remove finished runs beyond the `keep` newest finished ones. Never removes unfinished runs.
+pub fn clean_runs(
+    runs_dir: &Path,
+    keep: usize,
+    dry_run: bool,
+) -> Result<Vec<RunSummary>, UserError> {
+    let all = list_runs(runs_dir);
+    let mut finished_seen = 0usize;
+    let mut targets = Vec::new();
+    for summary in all {
+        if !summary.finished {
+            continue;
+        }
+        finished_seen += 1;
+        if finished_seen > keep {
+            if !dry_run {
+                fs::remove_dir_all(&summary.path).map_err(|err| {
+                    UserError::new(format!("could not delete {}: {err}", summary.path))
+                })?;
+            }
+            targets.push(summary);
+        }
+    }
+    Ok(targets)
+}

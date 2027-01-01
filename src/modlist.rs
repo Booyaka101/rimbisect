@@ -432,6 +432,65 @@ impl LoadOrder {
             .collect()
     }
 
+    /// Non-blocking diagnostics for `rimbisect mods`: outdated supportedVersions and soft load-order inversions.
+    pub fn diagnostics(&self, short_version: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let pos: HashMap<&str, usize> = self
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, pid)| (pid.as_str(), i))
+            .collect();
+        let mut seen_order = HashSet::new();
+
+        for pid in &self.order {
+            let m = &self.mods[pid];
+            if !m.official
+                && !m.supported_versions.is_empty()
+                && !m.supported_versions.iter().any(|v| v == short_version)
+            {
+                let label = self.spelling.get(pid).map(String::as_str).unwrap_or(pid);
+                out.push(format!(
+                    "{} ({label}) lists supportedVersions {} (game is {short_version})",
+                    m.name,
+                    m.supported_versions.join(", ")
+                ));
+            }
+            let my_pos = pos[pid.as_str()];
+            for target in &m.load_after {
+                if let Some(actives) = self.by_base_id.get(target) {
+                    for active in actives {
+                        if active != pid
+                            && pos[active.as_str()] > my_pos
+                            && seen_order.insert((pid.clone(), active.clone()))
+                        {
+                            out.push(format!(
+                                "{} ({}) declares loadAfter {} ({}), but loads before it",
+                                m.name, pid, self.mods[active].name, active
+                            ));
+                        }
+                    }
+                }
+            }
+            for target in &m.load_before {
+                if let Some(actives) = self.by_base_id.get(target) {
+                    for active in actives {
+                        if active != pid
+                            && pos[active.as_str()] < my_pos
+                            && seen_order.insert((active.clone(), pid.clone()))
+                        {
+                            out.push(format!(
+                                "{} ({}) declares loadBefore {} ({}), but loads after it",
+                                m.name, pid, self.mods[active].name, active
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Player's order filtered to closure(ids, excluded), with the probe last.
     pub fn trial_list<I, S>(&self, ids: I, excluded: &HashSet<String>) -> Vec<String>
     where

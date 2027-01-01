@@ -52,7 +52,7 @@ namespace RimbisectProbe
         // Matches Unity ("Namespace.Type:Method (args)" or "Namespace.Type.Method (args)")
         // and .NET ("  at Namespace.Type.Method (...)") stack frames, including Harmony dynamic wrappers.
         private static readonly Regex FramePattern = new Regex(
-            @"(?:^|\bat\s+)(?:\(wrapper[^\)]*\)\s+)?([A-Za-z_](?:[A-Za-z0-9_.`+]*[A-Za-z0-9_`+])?)(?:[:.])(\.c?ctor|[A-Za-z_<][A-Za-z0-9_<>`|]*)\s*\(",
+            @"(?:^|\bat\s+)(?:\(wrapper[^\)]*\)\s+)?([A-Za-z_](?:[A-Za-z0-9_.`+<>]*[A-Za-z0-9_`+<>])?)(?:[:.])(\.c?ctor|[A-Za-z_<][A-Za-z0-9_<>`|]*)\s*\(",
             RegexOptions.Compiled);
         private static readonly Regex DynamicPatchSuffix = new Regex(@"_Patch\d+$", RegexOptions.Compiled);
         private static readonly string[] PatchBucketNames = { "Prefixes", "Postfixes", "Transpilers", "Finalizers" };
@@ -380,6 +380,21 @@ namespace RimbisectProbe
                         {
                             return unwrapped;
                         }
+                    }
+                }
+            }
+            // Compiler-generated closure/iterator/async nested types ("Ns.Patches+<>c") map back
+            // to their declaring type when the nested type itself cannot be looked up directly.
+            int nested = candidate.IndexOf('+');
+            if (nested > 0)
+            {
+                string outer = candidate.Substring(0, nested);
+                foreach (Assembly asm in assemblies)
+                {
+                    Type outerType = asm.GetType(outer, false);
+                    if (outerType != null)
+                    {
+                        return outerType;
                     }
                 }
             }

@@ -2,7 +2,7 @@
   "title": "rimbisect",
   "repo_slug": "rimbisect",
   "category": "RIMWORLD / DEBUG",
-  "meta_right": "v1.0.0 · RUST 1.85+ · MIT",
+  "meta_right": "v1.1.0 · RUST 1.85+ · MIT",
   "tagline": "Find the RimWorld mod, or combination, behind an error by bisecting dependency-safe halves.",
   "schematic": "game",
   "status": "ok",
@@ -13,7 +13,7 @@
     ["INSTALL", "GitHub Releases"]
   ],
   "buttons": [
-    {"label": "RELEASE v1.0.0", "primary": true},
+    {"label": "RELEASE v1.1.0", "primary": true},
     {"label": "QUICK START"},
     {"label": "REFERENCE"}
   ],
@@ -62,7 +62,6 @@
     ]
   },
   "telemetry": {
-    "github_release": true,
-    "pypi": "rimbisect"
+    "github_release": true
   }
 }
