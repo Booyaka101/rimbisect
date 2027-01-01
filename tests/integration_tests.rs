@@ -551,6 +551,240 @@ fn cli_end_to_end_bisect_priors_check_order_and_probe_cleanup() {
         .unwrap();
     assert_eq!(again.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&again.stderr).contains("no unfinished run"));
+
+    // 5. --suspects prioritizes nominated mods ahead of binary halving
+    let work_suspects = dir.path().join("work-suspects");
+    let susp_out = Command::new(bin)
+        .args([
+            "bisect",
+            "--game",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--workdir",
+            work_suspects.to_str().unwrap(),
+            "--match-text",
+            "Widget_12",
+            "--suspects",
+            "m05,Ludeon.RimWorld",
+            "--json",
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .env("FAKE_SCENARIO", "bisect_m05")
+        .output()
+        .unwrap();
+    assert!(
+        susp_out.status.success(),
+        "suspects bisect failed: {}",
+        String::from_utf8_lossy(&susp_out.stderr)
+    );
+    let susp_rep: Value = serde_json::from_slice(&susp_out.stdout).unwrap();
+    assert_eq!(susp_rep["status"], "found");
+    assert_eq!(susp_rep["culprits"][0]["packageId"], "m05");
+    let susp_trials = susp_rep["trials"].as_array().unwrap();
+    assert_eq!(susp_trials[1]["label"], "top suspect");
+    assert!(susp_trials.len() <= 4);
+    assert!(susp_rep["warnings"].as_array().unwrap().iter().any(|w| w
+        .as_str()
+        .unwrap_or("")
+        .contains("ignored kept or official")));
+
+    // 6. NOT_REPRODUCED includes logged errors so users can adjust --match/--match-text
+    let work_nomatch = dir.path().join("work-nomatch");
+    let nm_out = Command::new(bin)
+        .args([
+            "bisect",
+            "--game",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--workdir",
+            work_nomatch.to_str().unwrap(),
+            "--match-text",
+            "does_not_exist_anywhere",
+            "--json",
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .env("FAKE_SCENARIO", "bisect_m05")
+        .output()
+        .unwrap();
+    assert_eq!(nm_out.status.code(), Some(1));
+    let nm_rep: Value = serde_json::from_slice(&nm_out.stdout).unwrap();
+    assert_eq!(nm_rep["status"], "not_reproduced");
+    assert_eq!(nm_rep["errorsLogged"].as_array().unwrap().len(), 1);
+
+    // 7. Unknown --suspects fails with usage error exit 2
+    let bad_susp = Command::new(bin)
+        .args([
+            "bisect",
+            "--game",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--suspects",
+            "author.missing",
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .output()
+        .unwrap();
+    assert_eq!(bad_susp.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_susp.stderr).contains("--suspects author.missing"));
+
+    // 8. Resume validates --timeout strictly on unresolved inconclusive runs
+    let inc_dir = work_nomatch.join("runs").join("inconclusive-timeout");
+    fs::create_dir_all(&inc_dir).unwrap();
+    let mut mod_times = serde_json::Map::new();
+    mod_times.insert("ludeon.rimworld".into(), json!(0.0));
+    for i in 0..10 {
+        mod_times.insert(format!("m{i:02}"), json!(0.0));
+    }
+    fs::write(
+        inc_dir.join("run.json"),
+        serde_json::to_string(&json!({
+            "started": "2027-01-01T00:00:00",
+            "version": env!("CARGO_PKG_VERSION"),
+            "args": {
+                "game": root.to_string_lossy(),
+                "config": cfg_path.to_string_lossy(),
+                "json": true,
+                "workdir": work_nomatch.to_string_lossy(),
+                "match": null,
+                "match_text": "Widget_12",
+                "slower_than": null,
+                "save": null,
+                "settle": 20,
+                "timeout": 10,
+                "pick": null,
+                "keep": [],
+                "suspects": [],
+                "since": null,
+                "ignore_last_good": false,
+                "repeats": 1,
+                "crash_is_fail": false,
+                "priors": null,
+                "check_order": false
+            },
+            "game": "1.6.4871 rev590",
+            "modsConfig": cfg_path.to_string_lossy(),
+            "mods": mod_times,
+            "changed": null,
+            "changedSince": null,
+            "finished": true,
+            "status": "inconclusive"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        inc_dir.join("trials.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "number": 1,
+                "label": "baseline",
+                "mods": ["ludeon.rimworld", "m05", "rimbisect.probe"],
+                "outcome": "UNRESOLVED",
+                "duration": 600.0
+            })
+        ),
+    )
+    .unwrap();
+    let lower_to = Command::new(bin)
+        .args(["resume", inc_dir.to_str().unwrap(), "--timeout", "5"])
+        .output()
+        .unwrap();
+    assert_eq!(lower_to.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&lower_to.stderr).contains("--timeout can only go up"));
+
+    let same_to = Command::new(bin)
+        .args(["resume", inc_dir.to_str().unwrap(), "--timeout", "10"])
+        .output()
+        .unwrap();
+    assert_eq!(same_to.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&same_to.stderr).contains("--timeout higher than 10"));
+
+    // 9. bisect --dry-run prints plan without launching RimWorld or creating a run folder
+    let work_dry = dir.path().join("work-dry");
+    let dry_out = Command::new(bin)
+        .args([
+            "bisect",
+            "--game",
+            root.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--workdir",
+            work_dry.to_str().unwrap(),
+            "--suspects",
+            "m05",
+            "--match-text",
+            "Widget_12",
+            "--dry-run",
+            "--json",
+        ])
+        .env("USERPROFILE", &profile)
+        .env("HOME", &profile)
+        .output()
+        .unwrap();
+    assert!(
+        dry_out.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_rep: Value = serde_json::from_slice(&dry_out.stdout).unwrap();
+    assert_eq!(dry_rep["dryRun"], true);
+    assert_eq!(dry_rep["searchedMods"], 10);
+    assert_eq!(dry_rep["suspects"][0], "m05");
+    assert!(!work_dry.join("runs").exists());
+
+    // 10. runs & clean subcommands inspect and prune finished runs cleanly
+    let runs_out = Command::new(bin)
+        .args([
+            "runs",
+            "--workdir",
+            work_nomatch.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(runs_out.status.success());
+    let runs_json: Value = serde_json::from_slice(&runs_out.stdout).unwrap();
+    assert_eq!(runs_json.as_array().unwrap().len(), 2);
+
+    let clean_out = Command::new(bin)
+        .args([
+            "clean",
+            "--workdir",
+            work_nomatch.to_str().unwrap(),
+            "--keep",
+            "1",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(clean_out.status.success());
+    let clean_json: Value = serde_json::from_slice(&clean_out.stdout).unwrap();
+    assert_eq!(clean_json["removed"].as_array().unwrap().len(), 1);
+
+    // 11. errors subcommand inspects the real 1.7 Waylith log offline
+    let fixture_log = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("player17-erroring.log");
+    let err_out = Command::new(bin)
+        .args(["errors", fixture_log.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        err_out.status.success(),
+        "errors failed: {}",
+        String::from_utf8_lossy(&err_out.stderr)
+    );
+    let err_json: Value = serde_json::from_slice(&err_out.stdout).unwrap();
+    assert!(!err_json["errors"].as_array().unwrap().is_empty());
 }
 
 #[test]

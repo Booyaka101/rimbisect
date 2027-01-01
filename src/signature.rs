@@ -6,7 +6,16 @@ use std::sync::OnceLock;
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
 
-const FRAMEWORK: [&str; 3] = ["System.", "UnityEngine.", "Mono."];
+const FRAMEWORK: [&str; 8] = [
+    "System.",
+    "UnityEngine.",
+    "UnityStubs.",
+    "Mono.",
+    "Microsoft.",
+    "Brutal.",
+    "Waylith.",
+    "Verse.Log.",
+];
 
 fn guid_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -130,7 +139,9 @@ fn clean_method(frame_target: &str) -> String {
     let no_dmd = dmd_re().replace_all(&no_gen, "$1");
     let no_harm = harmony_re().replace_all(&no_dmd, "");
     let parts: Vec<&str> = no_harm.split('.').collect();
-    let tail = if parts.len() >= 2 {
+    let tail = if parts.len() >= 3 && parts[parts.len() - 2].is_empty() {
+        parts[parts.len() - 3..].join(".")
+    } else if parts.len() >= 2 {
         parts[parts.len() - 2..].join(".")
     } else {
         parts.join(".")
@@ -315,4 +326,107 @@ pub fn fmt_g(v: f64) -> String {
     } else {
         format!("{v}")
     }
+}
+
+fn waylith_error_header_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ +(?:ERROR|FATAL) +").unwrap()
+    })
+}
+
+fn waylith_any_header_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ +(?:INFO|WARN|ERROR|FATAL|DEBUG|TRACE) +",
+        )
+        .unwrap()
+    })
+}
+
+fn is_unity_error_start(line: &str) -> bool {
+    line.starts_with("XML error:")
+        || line.starts_with("Could not resolve cross-reference")
+        || line.starts_with("Error while ")
+        || line.starts_with("Caught exception")
+        || line.starts_with("Root level exception")
+        || line.starts_with("Exception ")
+        || line.starts_with("NullReferenceException")
+        || line.starts_with("ArgumentException")
+        || line.starts_with("InvalidOperationException")
+        || exception_re().is_match(line)
+}
+
+fn is_error_continuation(raw: &str, stripped: &str) -> bool {
+    if raw.starts_with(' ') || raw.starts_with('\t') {
+        return true;
+    }
+    stripped.starts_with("at ")
+        || stripped.starts_with("--->")
+        || stripped.starts_with("--- End of inner exception")
+        || stripped.starts_with("[Ref ")
+        || stripped.starts_with("Objects:")
+}
+
+/// Extract `(error_text, 1)` entries from a Unity 1.6 or Waylith 1.7 `Player.log`.
+pub fn parse_player_log_errors(text: &str) -> Vec<(String, usize)> {
+    let mut entries: Vec<(String, usize)> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    let flush = |cur: &mut Vec<String>, out: &mut Vec<(String, usize)>| {
+        if !cur.is_empty() {
+            out.push((cur.join("\n"), 1));
+            cur.clear();
+        }
+    };
+
+    for raw in text.lines() {
+        let stripped = crate::trial::strip_log_line(raw);
+        let is_waylith_hdr = waylith_any_header_re().is_match(raw);
+        if is_waylith_hdr {
+            flush(&mut current, &mut entries);
+            if (waylith_error_header_re().is_match(raw) || stripped.starts_with("XML error:"))
+                && !stripped.starts_with(crate::trial::PROBE_LINE)
+                && !stripped.trim().is_empty()
+            {
+                current.push(stripped);
+            }
+            continue;
+        }
+        if !current.is_empty() {
+            if is_error_continuation(raw, &stripped) {
+                if current.len() < 40 && !stripped.trim().is_empty() {
+                    current.push(stripped);
+                }
+                continue;
+            }
+            flush(&mut current, &mut entries);
+        }
+        if !stripped.starts_with(crate::trial::PROBE_LINE) && is_unity_error_start(&stripped) {
+            current.push(stripped);
+        }
+    }
+    flush(&mut current, &mut entries);
+    entries
+}
+
+/// Short literal snippet from an error headline suitable for `--match-text`.
+pub fn suggested_match_text(headline: &str) -> String {
+    let trimmed = headline.trim();
+    let trimmed = trimmed
+        .strip_prefix("XML error:")
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 60 {
+        return trimmed.to_string();
+    }
+    let slice: String = chars[..60].iter().collect();
+    if let Some(pos) = slice.rfind(' ') {
+        if pos >= 20 {
+            return slice[..pos].trim_end().to_string();
+        }
+    }
+    slice.trim_end().to_string()
 }

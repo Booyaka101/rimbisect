@@ -422,7 +422,21 @@ pub fn process_running_system(image: &str) -> Option<bool> {
         let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
         Some(stdout.contains(&image.to_lowercase()))
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let name = Path::new(image)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(image);
+        let status = std::process::Command::new("pgrep")
+            .args(["-x", name])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok()?;
+        Some(status.success())
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = image;
         None

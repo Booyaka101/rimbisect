@@ -77,11 +77,14 @@ You need Windows, and RimWorld 1.6 or 1.7 from Steam.
 
 Download `rimbisect.exe` from the
 [latest GitHub release](https://github.com/Booyaka101/rimbisect/releases/latest) (along with
-`SHA256SUMS.txt` and Linux/macOS binaries). It is a single standalone Rust binary with the
+`SHA256SUMS.txt`). It is a single standalone Rust binary with the
 C# `rimbisect-probe` mod embedded inside and no runtime dependencies. Double-click it and it
 asks what it needs to know, or run it from a terminal with the commands below (in
 PowerShell, from its folder, that is `.\rimbisect.exe bisect`). The exe isn't signed, so
 Windows SmartScreen may warn about it the first time ("More info", then "Run anyway").
+Linux and macOS binaries are also attached to releases and include Steam, config, executable,
+and `pgrep` discovery targeting standard installs; live RimWorld runs are currently verified
+on Windows only (1.6 and 1.7).
 
 To build from source with Rust 1.85 or newer:
 
@@ -438,7 +441,10 @@ Windows job object, so it also closes if rimbisect is killed or its window is cl
 | `rimbisect bisect` | Find the mods behind an error |
 | `rimbisect resume [RUN_FOLDER]` | Go on with the newest unfinished run, or the one given |
 | `rimbisect check` | Run the full list once; if it gets through, save it as the last good state |
-| `rimbisect mods` | Show the mod list the way rimbisect reads it, with warnings |
+| `rimbisect mods` | Show the mod list the way rimbisect reads it, with version, order, and dependency warnings |
+| `rimbisect errors [LOG_FILE]` | Read a `Player.log` offline and group errors with suggested `--match-text` hints |
+| `rimbisect runs` | List recorded runs newest first with status, trial count, size, and culprits |
+| `rimbisect clean` | Remove old finished run folders while keeping unfinished runs and the newest N finished |
 
 `bisect`, `check` and `mods` take these:
 
@@ -466,12 +472,23 @@ and `bisect` these:
 | --- | --- |
 | `--pick N` | Hunt error N from the full list's errors without asking |
 | `--keep ID[,ID]` | Load these packageIds in every trial. Core and DLCs always are |
+| `--suspects ID[,ID]` | Test these packageIds ahead of binary halving (falls back to all candidates if innocent) |
 | `--since DATE` | First try the list without mods changed after DATE, like `2026-09-01` |
 | `--ignore-last-good` | Don't try the mods changed since the last good run first |
 | `--repeats N` | Run a passing list up to N times, for errors that come and go |
 | `--crash-is-fail` | Count a crash, early exit or failed map as the problem |
 | `--priors JSON` | Def-owner and patch-target priors JSON exported by `rimpatch --export-priors` |
 | `--check-order` | For multi-mod causes of 2 to 4 mods, test load-order swaps and emit minimal `<loadAfter>` XML |
+| `--dry-run` | Validate flags, resolve suspects/changed mods, and print the plan without launching RimWorld |
+
+`runs`, `clean` and `errors`:
+
+| Command / Option | Description |
+| --- | --- |
+| `runs --workdir PATH` / `--json` | List runs from PATH instead of the default data dir |
+| `clean --keep N` | Keep the N newest finished runs (default 5); unfinished runs are never removed |
+| `clean --dry-run` / `--workdir PATH` / `--json` | Preview removals without deleting folders |
+| `errors [LOG_FILE] --game PATH` / `--json` | Inspect a specific log or pick 1.6 vs 1.7 default `Player.log` offline |
 
 `resume` goes on with the game, mod list and options the run started with, and takes
 these:
@@ -509,7 +526,8 @@ running, `130` when interrupted.
 - Settings of mods that keep them outside `Config` (other than HugsLib) are not copied,
   so those mods run with their defaults.
 - For a multi-mod cause of 2 to 4 mods, `--check-order` tests topological load-order
-  swaps and emits minimal `<loadAfter>` XML rules when reordering avoids the error;
+  swaps and emits minimal `<loadAfter>` XML rules when reordering avoids the error (noting
+  any conflicting `<loadBefore>`/`<loadAfter>` declarations in `About.xml`);
   without `--check-order` rimbisect keeps the player's load order unchanged.
 - RimWorld has to be closed while it runs, and the machine is busy the whole time.
 

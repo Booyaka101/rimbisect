@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::errors::{RunError, StaleRun, UserError, VERSION};
-use crate::install::{default_config_dir, find_game, process_running, Game, EXE_NAMES};
+use crate::install::{
+    candidate_player_logs, default_config_dir, default_workdir, find_game, process_running, Game,
+    EXE_NAMES, STEAM_PROCESS_NAMES,
+};
 use crate::modlist::{
     debug_load_order, folder_mtime, read_mods_config, scan_mods, LoadOrder, ModsConfig, OrderFix,
     PROBE_FOLDER,
@@ -22,14 +25,16 @@ use crate::modlist::{
 use crate::report::{self, ReportParams};
 use crate::resume::{self, Journal};
 use crate::search::{load_priors, rank_suspects, run_answered, Search};
-use crate::signature::{clean_json_num, fmt_g, group_errors, Criterion, ErrorGroup};
+use crate::signature::{
+    clean_json_num, fmt_g, group_errors, parse_player_log_errors, suggested_match_text, Criterion,
+    ErrorGroup,
+};
 use crate::trial::{
     install_probe, remove_probe, GameLauncher, Launcher, StopHandle, Trial, CRASH, FAIL, PASS,
     UNRESOLVED,
 };
 use crate::win::{
-    claim_game_lock, home_dir, is_double_clicked, resolve_path, set_console_title,
-    ConsoleCloseGuard,
+    claim_game_lock, is_double_clicked, resolve_path, set_console_title, ConsoleCloseGuard,
 };
 
 const LONG_RUN_SECS: f64 = 300.0;
@@ -80,6 +85,12 @@ pub enum Command {
     Resume(ResumeArgs),
     /// Show the active mod list as rimbisect reads it, with warnings
     Mods(CommonArgs),
+    /// List recorded bisect runs newest first
+    Runs(RunsArgs),
+    /// Delete old finished run folders while keeping unfinished runs and the newest N finished
+    Clean(CleanArgs),
+    /// Read a Player.log offline and group its errors with suggested --match-text hints
+    Errors(ErrorsArgs),
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -146,6 +157,9 @@ pub struct BisectArgs {
     /// PackageIds to load in every trial (Core and DLCs always are)
     #[arg(long, value_name = "ID[,ID]")]
     pub keep: Vec<String>,
+    /// PackageIds to test ahead of binary halving (falls back to all candidates if innocent)
+    #[arg(long, value_name = "ID[,ID]")]
+    pub suspects: Vec<String>,
     /// First try the list without mods changed after DATE, like 2026-09-01 or 2026-09-01T18:30
     #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
@@ -164,6 +178,9 @@ pub struct BisectArgs {
     /// For multi-mod causes of 2 to 4 mods, test load-order swaps and emit minimal loadAfter XML
     #[arg(long)]
     pub check_order: bool,
+    /// Validate inputs and show the search plan without launching RimWorld
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 impl Default for BisectArgs {
@@ -173,12 +190,14 @@ impl Default for BisectArgs {
             trial: TrialArgs::default(),
             pick: None,
             keep: Vec::new(),
+            suspects: Vec::new(),
             since: None,
             ignore_last_good: false,
             repeats: 1,
             crash_is_fail: false,
             priors: None,
             check_order: false,
+            dry_run: false,
         }
     }
 }
@@ -213,6 +232,45 @@ pub struct ResumeArgs {
     pub json: bool,
 }
 
+#[derive(Args, Debug, Clone, Default)]
+pub struct RunsArgs {
+    /// Where to look for runs (default: platform data dir)
+    #[arg(long, value_name = "PATH")]
+    pub workdir: Option<PathBuf>,
+    /// Print JSON instead of text
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct CleanArgs {
+    /// Number of newest finished runs to keep (default 5)
+    #[arg(long, default_value_t = 5, value_name = "N")]
+    pub keep: usize,
+    /// Where to look for runs (default: platform data dir)
+    #[arg(long, value_name = "PATH")]
+    pub workdir: Option<PathBuf>,
+    /// Show which runs would be deleted without removing them
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Print JSON instead of text
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct ErrorsArgs {
+    /// Path to Player.log (default: newest detected RimWorld Player.log)
+    #[arg(value_name = "LOG_FILE")]
+    pub log: Option<PathBuf>,
+    /// RimWorld install folder used to choose 1.6 vs 1.7 default log path
+    #[arg(long, value_name = "PATH")]
+    pub game: Option<PathBuf>,
+    /// Print JSON instead of text
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedArgs {
     game: Option<String>,
@@ -228,6 +286,8 @@ struct SavedArgs {
     timeout: Value,
     pick: Option<usize>,
     keep: Vec<String>,
+    #[serde(default)]
+    suspects: Vec<String>,
     since: Option<String>,
     ignore_last_good: bool,
     repeats: usize,
@@ -259,6 +319,7 @@ impl BisectArgs {
             timeout: clean_json_num(self.trial.timeout),
             pick: self.pick,
             keep: self.keep.clone(),
+            suspects: self.suspects.clone(),
             since: self.since.clone(),
             ignore_last_good: self.ignore_last_good,
             repeats: self.repeats,
@@ -316,6 +377,13 @@ impl BisectArgs {
                 .map(String::from)
                 .collect();
         }
+        if let Some(arr) = obj.get("suspects").and_then(Value::as_array) {
+            self.suspects = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+        }
         if let Some(v) = obj.get("since") {
             self.since = v.as_str().map(String::from);
         }
@@ -356,12 +424,7 @@ fn resolve_workdir(explicit: Option<&Path>) -> PathBuf {
     if let Some(p) = explicit {
         return resolve_path(p);
     }
-    let base = std::env::var("LOCALAPPDATA")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(home_dir);
-    resolve_path(&base.join("rimbisect"))
+    resolve_path(&default_workdir())
 }
 
 pub fn load_setup(common: &CommonArgs, workdir_arg: Option<&Path>) -> Result<Setup, UserError> {
@@ -395,16 +458,23 @@ pub fn load_setup(common: &CommonArgs, workdir_arg: Option<&Path>) -> Result<Set
 }
 
 fn preflight(setup: &Setup) -> Result<(), UserError> {
-    if EXE_NAMES
-        .iter()
-        .any(|name| process_running(name) == Some(true))
-    {
+    if EXE_NAMES.iter().any(|name| {
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        process_running(base) == Some(true)
+    }) {
         return Err(UserError::new(
             "RimWorld is already running. Close it first; rimbisect starts and stops the game itself.",
         ));
     }
     if let Some(ref workshop) = setup.game.workshop_dir() {
-        if process_running("steam.exe") == Some(false) {
+        let steam_missing = !STEAM_PROCESS_NAMES.is_empty()
+            && STEAM_PROCESS_NAMES
+                .iter()
+                .all(|name| process_running(name) == Some(false));
+        if steam_missing {
             let count = setup
                 .order
                 .order
@@ -622,9 +692,9 @@ fn parse_since(since_opt: Option<&str>) -> Result<Option<f64>, UserError> {
     Ok(Some(dt.timestamp() as f64))
 }
 
-fn parse_keep(setup: &Setup, extra: &[String]) -> Result<HashSet<String>, UserError> {
-    let mut keep: HashSet<String> = setup.order.official().into_iter().collect();
-    for entry in extra {
+fn parse_active_ids(setup: &Setup, raw: &[String], flag: &str) -> Result<Vec<String>, UserError> {
+    let mut out = Vec::new();
+    for entry in raw {
         for part in entry.split(',') {
             let pid = part.trim().to_lowercase();
             if pid.is_empty() {
@@ -632,12 +702,20 @@ fn parse_keep(setup: &Setup, extra: &[String]) -> Result<HashSet<String>, UserEr
             }
             if !setup.order.spelling.contains_key(&pid) {
                 return Err(UserError::new(format!(
-                    "--keep {pid}: not in the active mod list. `rimbisect mods` lists the packageIds."
+                    "{flag} {pid}: not in the active mod list. `rimbisect mods` lists the packageIds."
                 )));
             }
-            keep.insert(pid);
+            if !out.contains(&pid) {
+                out.push(pid);
+            }
         }
     }
+    Ok(out)
+}
+
+fn parse_keep(setup: &Setup, extra: &[String]) -> Result<HashSet<String>, UserError> {
+    let mut keep: HashSet<String> = setup.order.official().into_iter().collect();
+    keep.extend(parse_active_ids(setup, extra, "--keep")?);
     Ok(keep)
 }
 
@@ -843,6 +921,57 @@ fn finish_run(run_dir: &Path, status: &str) {
     }
 }
 
+struct ReportContext<'a> {
+    run_dir: &'a Path,
+    searched: usize,
+    crash_is_fail: bool,
+    settle: Option<f64>,
+    save: Option<&'a str>,
+    as_json: bool,
+}
+
+#[derive(Default)]
+struct ReportOutcome<'a> {
+    criterion: Option<&'a Criterion>,
+    trials: &'a [Trial],
+    causes: &'a [HashSet<String>],
+    base_fails: bool,
+    flaky: &'a [Value],
+    changed: Option<&'a [String]>,
+    changed_since: Option<&'a str>,
+    suspects: &'a [String],
+    order_fixes: &'a [OrderFix],
+    errors: &'a [ErrorGroup],
+}
+
+impl ReportContext<'_> {
+    fn emit(&self, setup: &Setup, status: &str, out: ReportOutcome<'_>) {
+        let rep = report::build(&ReportParams {
+            status,
+            run_dir: self.run_dir,
+            game: &setup.game,
+            config_path: &setup.config_path,
+            order: &setup.order,
+            criterion: out.criterion,
+            trials: out.trials,
+            searched: self.searched,
+            causes: out.causes,
+            base_fails: out.base_fails,
+            flaky: out.flaky,
+            changed: out.changed,
+            changed_since: out.changed_since,
+            suspects: out.suspects,
+            order_fixes: out.order_fixes,
+            errors: out.errors,
+            crash_is_fail: self.crash_is_fail,
+            settle: self.settle,
+            save: self.save,
+            warnings: &setup.warnings,
+        });
+        emit_report(&rep, self.run_dir, self.as_json);
+    }
+}
+
 fn emit_report(data: &Value, run_dir: &Path, as_json: bool) {
     let text = report::write_report(data, run_dir);
     if as_json {
@@ -938,7 +1067,6 @@ fn cmd_bisect(
             log_err,
         )?;
     }
-    preflight(&setup)?;
     let keep = parse_keep(&setup, &args.keep)?;
     let empty_excl = HashSet::new();
     let kept = setup.order.closure(&keep, &empty_excl);
@@ -953,6 +1081,19 @@ fn cmd_bisect(
         return Err(RunError::User(UserError::new(
             "every active mod is kept (Core, DLCs, --keep and what they need); there is nothing to search",
         )));
+    }
+    let user_suspects = parse_active_ids(&setup, &args.suspects, "--suspects")?;
+    let cand_set: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+    let unsearchable: Vec<&String> = user_suspects
+        .iter()
+        .filter(|pid| !cand_set.contains(pid.as_str()))
+        .collect();
+    if !unsearchable.is_empty() {
+        let names = setup.order.written(unsearchable);
+        setup.warnings.push(format!(
+            "--suspects ignored kept or official mod(s): {}",
+            names.join(", ")
+        ));
     }
     let initial_criterion = build_criterion(&args.trial)?;
     if args.pick.is_some() && initial_criterion.is_some() {
@@ -970,6 +1111,87 @@ fn cmd_bisect(
     } else {
         resolve_save_file(&mut args.trial.save)?
     };
+    if args.dry_run && resumed.is_none() {
+        let (changed, changed_since) = detect_changed(&mut setup, &candidates, &args)?;
+        let error_hints: Vec<String> = args
+            .trial
+            .match_text
+            .iter()
+            .chain(args.trial.match_regex.iter())
+            .cloned()
+            .collect();
+        let ranked = rank_suspects(&candidates, &user_suspects, priors.as_ref(), &error_hints);
+        let steps = if candidates.len() > 1 {
+            (candidates.len() as f64).log2().ceil() as usize
+        } else {
+            0
+        };
+        let single_est = steps + 3;
+        let pair_est = 2 * steps + 6;
+        if args.common.json {
+            let payload = json!({
+                "dryRun": true,
+                "game": {
+                    "folder": setup.game.root.to_string_lossy(),
+                    "version": setup.game.version,
+                },
+                "modsConfig": setup.config_path.to_string_lossy(),
+                "activeMods": setup.order.order.len(),
+                "keptMods": setup.order.written(&kept),
+                "searchedMods": candidates.len(),
+                "changedMods": changed.as_deref().map(|c| setup.order.written(c)),
+                "changedSince": changed_since,
+                "suspects": setup.order.written(&ranked),
+                "save": save.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                "estimatedTrials": {
+                    "single": single_est,
+                    "pair": pair_est,
+                },
+                "warnings": setup.warnings,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            );
+        } else {
+            println!("rimbisect {VERSION} dry run (RimWorld was not launched)");
+            println!(
+                "game        {} ({})",
+                setup.game.root.display(),
+                setup.game.version
+            );
+            println!(
+                "mod list    {} ({} active, {} kept, {} searched)",
+                setup.config_path.display(),
+                setup.order.order.len(),
+                kept.len(),
+                candidates.len()
+            );
+            if let Some(ref ch) = changed {
+                println!(
+                    "changed     {} {}",
+                    ch.len(),
+                    changed_since.as_deref().unwrap_or("")
+                );
+            }
+            if !ranked.is_empty() {
+                let preview = setup.order.written(ranked.iter().take(10));
+                println!("suspects    {}", preview.join(", "));
+            }
+            if let Some(ref sp) = save {
+                println!("save        {}", sp.display());
+            }
+            println!("estimate    ~{single_est} trials (single culprit), ~{pair_est} (two mods together)");
+            if !setup.warnings.is_empty() {
+                println!("\nwarnings:");
+                for w in &setup.warnings {
+                    println!("  - {w}");
+                }
+            }
+        }
+        return Ok(0);
+    }
+    preflight(&setup)?;
     log_err(&format!(
         "rimbisect {VERSION}: {} active mods, {} to search",
         setup.order.order.len(),
@@ -1072,29 +1294,26 @@ fn cmd_bisect(
                 "the full mod list did not reproduce {what} (baseline outcome {})",
                 baseline.outcome
             ));
-            let rep = report::build(&ReportParams {
-                status: report::NOT_REPRODUCED,
+            let logged = group_errors(&baseline.errors);
+            ReportContext {
                 run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: initial_criterion.as_ref(),
-                trials: journal.trials(),
                 searched: candidates.len(),
-                causes: &[],
-                base_fails: false,
-                flaky: &[],
-                changed: None,
-                changed_since: changed_since.as_deref(),
-                suspects: &[],
-                order_fixes: &[],
-                errors: &[],
                 crash_is_fail: args.crash_is_fail,
                 settle: Some(args.trial.settle),
                 save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+                as_json: args.common.json,
+            }
+            .emit(
+                &setup,
+                report::NOT_REPRODUCED,
+                ReportOutcome {
+                    criterion: initial_criterion.as_ref(),
+                    trials: journal.trials(),
+                    changed_since: changed_since.as_deref(),
+                    errors: &logged,
+                    ..ReportOutcome::default()
+                },
+            );
             finish_run(&run_dir, report::NOT_REPRODUCED);
             return Ok(Some(1));
         };
@@ -1109,12 +1328,9 @@ fn cmd_bisect(
         if error_texts.is_empty() && !baseline.excerpt.is_empty() {
             error_texts.push(baseline.excerpt.clone());
         }
-        suspects = rank_suspects(
-            &candidates,
-            &baseline.suspects_for(Some(&crit)),
-            priors.as_ref(),
-            &error_texts,
-        );
+        let mut seed_suspects = user_suspects.clone();
+        seed_suspects.extend(baseline.suspects_for(Some(&crit)));
+        suspects = rank_suspects(&candidates, &seed_suspects, priors.as_ref(), &error_texts);
         let steps = if candidates.len() > 1 {
             (candidates.len() as f64).log2().ceil() as usize
         } else {
@@ -1222,6 +1438,14 @@ fn cmd_bisect(
         Ok(None)
     })();
 
+    let ctx = ReportContext {
+        run_dir: &run_dir,
+        searched: candidates.len(),
+        crash_is_fail: args.crash_is_fail,
+        settle: Some(args.trial.settle),
+        save: args.trial.save.as_deref(),
+        as_json: args.common.json,
+    };
     match session_result {
         Ok(Some(code)) => Ok(code),
         Ok(None) => {
@@ -1230,57 +1454,42 @@ fn cmd_bisect(
             } else {
                 report::BASE_GAME_FAILS
             };
-            let rep = report::build(&ReportParams {
+            ctx.emit(
+                &setup,
                 status,
-                run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: active_criterion.as_ref(),
-                trials: &launcher.trials,
-                searched: candidates.len(),
-                causes: &causes,
-                base_fails,
-                flaky: &flaky,
-                changed: changed.as_deref(),
-                changed_since: changed_since.as_deref(),
-                suspects: &suspects,
-                order_fixes: &order_fixes,
-                errors: &[],
-                crash_is_fail: args.crash_is_fail,
-                settle: Some(args.trial.settle),
-                save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+                ReportOutcome {
+                    criterion: active_criterion.as_ref(),
+                    trials: &launcher.trials,
+                    causes: &causes,
+                    base_fails,
+                    flaky: &flaky,
+                    changed: changed.as_deref(),
+                    changed_since: changed_since.as_deref(),
+                    suspects: &suspects,
+                    order_fixes: &order_fixes,
+                    errors: &[],
+                },
+            );
             finish_run(&run_dir, status);
             Ok(if !causes.is_empty() { 0 } else { 1 })
         }
         Err(RunError::Interrupted) => {
             log_err("interrupted; the game has been closed. `rimbisect resume` goes on from here.");
-            let rep = report::build(&ReportParams {
-                status: report::INTERRUPTED,
-                run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: active_criterion.as_ref(),
-                trials: &launcher.trials,
-                searched: candidates.len(),
-                causes: &causes,
-                base_fails: false,
-                flaky: &flaky,
-                changed: changed.as_deref(),
-                changed_since: changed_since.as_deref(),
-                suspects: &suspects,
-                order_fixes: &order_fixes,
-                errors: &[],
-                crash_is_fail: args.crash_is_fail,
-                settle: Some(args.trial.settle),
-                save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+            ctx.emit(
+                &setup,
+                report::INTERRUPTED,
+                ReportOutcome {
+                    criterion: active_criterion.as_ref(),
+                    trials: &launcher.trials,
+                    causes: &causes,
+                    flaky: &flaky,
+                    changed: changed.as_deref(),
+                    changed_since: changed_since.as_deref(),
+                    suspects: &suspects,
+                    order_fixes: &order_fixes,
+                    ..ReportOutcome::default()
+                },
+            );
             Ok(130)
         }
         Err(RunError::Inconclusive(exc)) => {
@@ -1288,29 +1497,21 @@ fn cmd_bisect(
             setup
                 .warnings
                 .push(format!("{}. {}", exc.message, exc.advice));
-            let rep = report::build(&ReportParams {
-                status: report::INCONCLUSIVE,
-                run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: active_criterion.as_ref(),
-                trials: &launcher.trials,
-                searched: candidates.len(),
-                causes: &causes,
-                base_fails: false,
-                flaky: &flaky,
-                changed: changed.as_deref(),
-                changed_since: changed_since.as_deref(),
-                suspects: &suspects,
-                order_fixes: &order_fixes,
-                errors: &[],
-                crash_is_fail: args.crash_is_fail,
-                settle: Some(args.trial.settle),
-                save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+            ctx.emit(
+                &setup,
+                report::INCONCLUSIVE,
+                ReportOutcome {
+                    criterion: active_criterion.as_ref(),
+                    trials: &launcher.trials,
+                    causes: &causes,
+                    flaky: &flaky,
+                    changed: changed.as_deref(),
+                    changed_since: changed_since.as_deref(),
+                    suspects: &suspects,
+                    order_fixes: &order_fixes,
+                    ..ReportOutcome::default()
+                },
+            );
             finish_run(&run_dir, report::INCONCLUSIVE);
             Ok(1)
         }
@@ -1320,9 +1521,9 @@ fn cmd_bisect(
 
 fn cmd_check(mut args: CheckArgs, stop_handle: StopHandle) -> Result<i32, RunError> {
     let mut setup = load_setup(&args.common, args.trial.workdir.as_deref())?;
-    preflight(&setup)?;
     let criterion = build_criterion(&args.trial)?;
     let save = resolve_save_file(&mut args.trial.save)?;
+    preflight(&setup)?;
     let run_dir = new_run_dir(&setup.workdir)?;
     copy_save(save.as_deref(), &run_dir)?;
     let save_copy = args.trial.save.as_ref().map(|_| run_dir.join(SAVE_COPY));
@@ -1355,29 +1556,23 @@ fn cmd_check(mut args: CheckArgs, stop_handle: StopHandle) -> Result<i32, RunErr
         Ok(t) => t,
         Err(RunError::Interrupted) => {
             log_err("interrupted; the game has been closed");
-            let rep = report::build(&ReportParams {
-                status: report::INTERRUPTED,
+            ReportContext {
                 run_dir: &run_dir,
-                game: &setup.game,
-                config_path: &setup.config_path,
-                order: &setup.order,
-                criterion: criterion.as_ref(),
-                trials: &launcher.trials,
                 searched: 0,
-                causes: &[],
-                base_fails: false,
-                flaky: &[],
-                changed: None,
-                changed_since: None,
-                suspects: &[],
-                order_fixes: &[],
-                errors: &[],
                 crash_is_fail: false,
                 settle: Some(args.trial.settle),
                 save: args.trial.save.as_deref(),
-                warnings: &setup.warnings,
-            });
-            emit_report(&rep, &run_dir, args.common.json);
+                as_json: args.common.json,
+            }
+            .emit(
+                &setup,
+                report::INTERRUPTED,
+                ReportOutcome {
+                    criterion: criterion.as_ref(),
+                    trials: &launcher.trials,
+                    ..ReportOutcome::default()
+                },
+            );
             return Ok(130);
         }
         Err(other) => return Err(other),
@@ -1399,29 +1594,24 @@ fn cmd_check(mut args: CheckArgs, stop_handle: StopHandle) -> Result<i32, RunErr
         report::CHECK_FAILED
     };
     let grouped = group_errors(&trial.errors);
-    let rep = report::build(&ReportParams {
-        status,
+    ReportContext {
         run_dir: &run_dir,
-        game: &setup.game,
-        config_path: &setup.config_path,
-        order: &setup.order,
-        criterion: criterion.as_ref(),
-        trials: &launcher.trials,
         searched: 0,
-        causes: &[],
-        base_fails: false,
-        flaky: &[],
-        changed: None,
-        changed_since: None,
-        suspects: &[],
-        order_fixes: &[],
-        errors: &grouped,
         crash_is_fail: false,
         settle: Some(args.trial.settle),
         save: args.trial.save.as_deref(),
-        warnings: &setup.warnings,
-    });
-    emit_report(&rep, &run_dir, args.common.json);
+        as_json: args.common.json,
+    }
+    .emit(
+        &setup,
+        status,
+        ReportOutcome {
+            criterion: criterion.as_ref(),
+            trials: &launcher.trials,
+            errors: &grouped,
+            ..ReportOutcome::default()
+        },
+    );
     Ok(if passed { 0 } else { 1 })
 }
 
@@ -1483,19 +1673,35 @@ fn resume_run(
             ))));
         }
     }
+    if let Some(req_timeout) = args.timeout {
+        if req_timeout < saved.trial.timeout {
+            return Err(RunError::User(UserError::new(format!(
+                "this run already gives each trial up to {} minutes; --timeout can only go up",
+                fmt_g(saved.trial.timeout)
+            ))));
+        }
+    }
     let trials = resume::read_trials(&run_dir.join(resume::TRIALS_FILE));
     let more = args.repeats.is_some_and(|r| r > saved.repeats);
-    if finished
-        && !more
-        && trials
-            .last()
-            .map(|t| t.outcome != UNRESOLVED)
-            .unwrap_or(false)
-    {
-        return Err(RunError::User(UserError::new(format!(
-            "the same options would stop this run the same way; resume it with --repeats higher than {}",
-            saved.repeats
-        ))));
+    let longer = args.timeout.is_some_and(|t| t > saved.trial.timeout);
+    let last_unresolved = trials
+        .last()
+        .map(|t| t.outcome == UNRESOLVED)
+        .unwrap_or(true);
+    if finished && !more {
+        if !last_unresolved {
+            return Err(RunError::User(UserError::new(format!(
+                "the same options would stop this run the same way; resume it with --repeats higher than {}",
+                saved.repeats
+            ))));
+        }
+        if !longer {
+            return Err(RunError::User(UserError::new(format!(
+                "the same options would stop this run the same way; resume it with --timeout higher than {} or --repeats higher than {}",
+                fmt_g(saved.trial.timeout),
+                saved.repeats
+            ))));
+        }
     }
     if let Some(req_pick) = args.pick {
         if let Some(existing) = saved.pick {
@@ -1523,7 +1729,10 @@ fn resume_run(
 }
 
 fn cmd_mods(args: CommonArgs) -> Result<i32, RunError> {
-    let setup = load_setup(&args, None)?;
+    let mut setup = load_setup(&args, None)?;
+    setup
+        .warnings
+        .extend(setup.order.diagnostics(&setup.game.short_version()));
     let workshop = setup.game.workshop_dir();
     let mut rows: Vec<Value> = Vec::new();
     for pid in &setup.order.order {
@@ -1719,12 +1928,160 @@ fn cmd_guided(stop_handle: StopHandle) -> Result<i32, RunError> {
     Ok(code)
 }
 
+fn fmt_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if bytes as f64 >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB)
+    } else if bytes as f64 >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn cmd_runs(args: RunsArgs) -> Result<i32, RunError> {
+    let runs_dir = resolve_workdir(args.workdir.as_deref()).join("runs");
+    let runs = resume::list_runs(&runs_dir);
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&runs).unwrap_or_else(|_| "[]".to_string())
+        );
+        return Ok(0);
+    }
+    if runs.is_empty() {
+        println!("no runs found in {}", runs_dir.display());
+        return Ok(0);
+    }
+    println!(
+        "{:<22} {:<15} {:>6} {:>9}  culprits",
+        "run", "status", "trials", "size"
+    );
+    for r in &runs {
+        let culp = if r.culprits.is_empty() {
+            "-".to_string()
+        } else {
+            r.culprits.join(", ")
+        };
+        println!(
+            "{:<22} {:<15} {:>6} {:>9}  {culp}",
+            r.name,
+            r.status,
+            r.trials,
+            fmt_bytes(r.size_bytes)
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_clean(args: CleanArgs) -> Result<i32, RunError> {
+    let runs_dir = resolve_workdir(args.workdir.as_deref()).join("runs");
+    let removed = resume::clean_runs(&runs_dir, args.keep, args.dry_run)?;
+    let bytes: u64 = removed.iter().map(|r| r.size_bytes).sum();
+    if args.json {
+        let payload = json!({
+            "dryRun": args.dry_run,
+            "keep": args.keep,
+            "removed": removed,
+            "reclaimedBytes": bytes,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return Ok(0);
+    }
+    if removed.is_empty() {
+        println!(
+            "nothing to clean in {} (keeping {})",
+            runs_dir.display(),
+            args.keep
+        );
+        return Ok(0);
+    }
+    let verb = if args.dry_run {
+        "would remove"
+    } else {
+        "removed"
+    };
+    println!("{verb} {} run(s) ({}):", removed.len(), fmt_bytes(bytes));
+    for r in &removed {
+        println!("  {} ({}, {})", r.name, r.status, fmt_bytes(r.size_bytes));
+    }
+    Ok(0)
+}
+
+fn cmd_errors(args: ErrorsArgs) -> Result<i32, RunError> {
+    let log_path = if let Some(ref p) = args.log {
+        resolve_path(p)
+    } else {
+        let game = find_game(args.game.as_deref()).ok();
+        candidate_player_logs(game.as_ref())
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                UserError::new("could not find Player.log; pass the log file path explicitly")
+            })?
+    };
+    let raw = fs::read(&log_path)
+        .map_err(|err| UserError::new(format!("could not read {}: {err}", log_path.display())))?;
+    let text = crate::xml::decode_bytes(&raw);
+    let entries = parse_player_log_errors(&text);
+    let groups = group_errors(&entries);
+    if args.json {
+        let items: Vec<Value> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let headline = g.headline();
+                json!({
+                    "index": i + 1,
+                    "count": g.count,
+                    "signature": g.signature,
+                    "headline": headline,
+                    "matchText": suggested_match_text(&headline),
+                })
+            })
+            .collect();
+        let payload = json!({
+            "log": log_path.to_string_lossy(),
+            "errors": items,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return Ok(0);
+    }
+    println!("{}: {} distinct error(s)", log_path.display(), groups.len());
+    for (i, g) in groups.iter().take(30).enumerate() {
+        let headline = g.headline();
+        let short: String = headline.chars().take(140).collect();
+        println!("  {:>4}. {:>5}x  {short}", i + 1, g.count);
+        println!(
+            "        hint: rimbisect bisect --match-text \"{}\"",
+            suggested_match_text(&headline).replace('"', "\\\"")
+        );
+    }
+    if groups.len() > 30 {
+        println!(
+            "  ... and {} more (use --json to view all)",
+            groups.len() - 30
+        );
+    }
+    Ok(0)
+}
+
 fn dispatch(cmd: Command, stop_handle: StopHandle) -> Result<i32, RunError> {
     match cmd {
         Command::Bisect(args) => cmd_bisect(args, None, stop_handle),
         Command::Check(args) => cmd_check(args, stop_handle),
         Command::Resume(args) => cmd_resume(args, stop_handle),
         Command::Mods(args) => cmd_mods(args),
+        Command::Runs(args) => cmd_runs(args),
+        Command::Clean(args) => cmd_clean(args),
+        Command::Errors(args) => cmd_errors(args),
     }
 }
 

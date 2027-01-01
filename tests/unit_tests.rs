@@ -408,6 +408,8 @@ fn install_and_vdf_detection() {
             .as_str(),
         Some(r"D:\SteamLibrary")
     );
+    let escaped = parse_vdf(r#""k" "a\\\"b\\c""#);
+    assert_eq!(escaped["k"].as_str(), Some("a\\\"b\\c"));
     let libs = library_with_app(vdf, "294100");
     assert_eq!(
         libs,
@@ -587,6 +589,24 @@ fn signatures_harmony_and_waylith_fixtures() {
         ..Criterion::default()
     };
     assert!(regex_crit.line_matches(xml_line));
+
+    // Waylith 1.7 engine and Verse.Log wrapper frames are skipped in signatures
+    let waylith_err = "\
+Lib.Harmony could not be initialized: System.PlatformNotSupportedException: CoreCLR 10
+    at Brutal.Logging.LogCategory.Error(String message) [0x0]
+    at Verse.Log.Error(String text) [0x1C]
+    at Microsoft.Extensions.Logging.Logger.Log(String text) [0x0]
+    at Waylith.Graphics.GraphicsDevice.CreateInstance() [0x0]
+    at HarmonyMod.Main..cctor() [0x1BC]";
+    assert_eq!(
+        signature_of(waylith_err),
+        "System.PlatformNotSupportedException | Main..cctor"
+    );
+    let ctor_err = "Bad mod: System.NullReferenceException: boom\n    at XmlExtensions.XmlMod..ctor(ModContentPack content)";
+    assert_eq!(
+        signature_of(ctor_err),
+        "System.NullReferenceException | XmlMod..ctor"
+    );
 }
 
 #[test]
@@ -892,6 +912,42 @@ fn topological_load_order_ddmin() {
         format_load_after_xml(&[("a".to_string(), "b".to_string())], Some(&sp))
             .contains("<li>Author.B</li>")
     );
+
+    // Detect conflicting About.xml loadBefore/loadAfter rules
+    let mut conflict_order = make_order(4, &[]);
+    conflict_order
+        .mods
+        .get_mut("m01")
+        .unwrap()
+        .load_before
+        .push("m03".to_string());
+    conflict_order
+        .mods
+        .get_mut("m03")
+        .unwrap()
+        .load_after
+        .push("m01".to_string());
+    let conflict_fix = debug_load_order(
+        &conflict_order,
+        &subset3,
+        |mods| -> Result<bool, ()> {
+            let p1 = mods.iter().position(|x| x == "m01").unwrap();
+            let p3 = mods.iter().position(|x| x == "m03").unwrap();
+            Ok(p1 < p3)
+        },
+        &keep,
+        &empty,
+        4,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        conflict_fix.conflicts,
+        vec![
+            "m01 declares <loadBefore>m03</loadBefore>".to_string(),
+            "m03 declares <loadAfter>m01</loadAfter>".to_string(),
+        ]
+    );
 }
 
 #[test]
@@ -913,6 +969,15 @@ fn report_notes_and_tail_rewrite() {
     t2.ticks = Some(90);
 
     let causes = vec![["m01".to_string()].into_iter().collect()];
+    let order_fixes = vec![rimbisect::modlist::OrderFix {
+        failing_order: vec!["m01".to_string(), "m03".to_string()],
+        passing_order: vec!["m03".to_string(), "m01".to_string()],
+        rules: vec![("m01".to_string(), "m03".to_string())],
+        conflicts: vec!["m01 declares <loadBefore>m03</loadBefore>".to_string()],
+        xml: "<!-- About/About.xml for m01 -->\n<loadAfter>\n  <li>m03</li>\n</loadAfter>"
+            .to_string(),
+        trials: 1,
+    }];
     let data = report::build(&ReportParams {
         status: report::FOUND,
         run_dir: dir.path(),
@@ -928,7 +993,7 @@ fn report_notes_and_tail_rewrite() {
         changed: None,
         changed_since: None,
         suspects: &[],
-        order_fixes: &[],
+        order_fixes: &order_fixes,
         errors: &[ErrorGroup {
             signature: "sig".to_string(),
             example: "Could not find X".to_string(),
@@ -952,10 +1017,20 @@ fn report_notes_and_tail_rewrite() {
     assert!(notes.iter().any(|n| n.contains("Dialog_Welcome")));
     assert!(notes
         .iter()
+        .any(|n| n.contains("load-order fix was found below")));
+    assert!(notes
+        .iter()
         .any(|n| n.contains("still happens with only the kept mods loaded")));
     let txt = report::render_text(&data);
     assert!(txt.contains("https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077"));
     assert!(txt.contains("made for 1.4, 1.5, not 1.6"));
+    assert!(txt.contains(
+        "conflicts with existing About.xml rule: m01 declares <loadBefore>m03</loadBefore>"
+    ));
+    assert_eq!(
+        data["orderFixes"][0]["conflicts"][0],
+        "m01 declares <loadBefore>m03</loadBefore>"
+    );
 
     // Tail rewrite and shrink handling
     let log_file = dir.path().join("Player.log");
@@ -1068,4 +1143,120 @@ fn journal_replays_drops_corrupt_tail_and_checks_staleness() {
     let mut state_v = resume::load(&run_dir).unwrap();
     state_v["version"] = json!("0.1.0");
     assert!(resume::check_unchanged(&state_v, &game, &order, &mut warnings, |_| {}).is_err());
+}
+
+#[test]
+fn log_cap_diagnostics_offline_errors_and_run_cleanup() {
+    use rimbisect::resume::{clean_runs, list_runs};
+    use rimbisect::signature::{parse_player_log_errors, suggested_match_text};
+    use rimbisect::trial::copy_log_capped;
+
+    let dir = tempdir().unwrap();
+
+    // 1. copy_log_capped preserves head + tail with truncation marker
+    let big = dir.path().join("big.log");
+    let capped = dir.path().join("capped.log");
+    let content = format!("{}{}{}", "A".repeat(100), "M".repeat(200), "Z".repeat(100));
+    fs::write(&big, &content).unwrap();
+    copy_log_capped(&big, &capped, 100).unwrap();
+    let out = fs::read_to_string(&capped).unwrap();
+    assert!(out.starts_with(&"A".repeat(50)));
+    assert!(out.contains("truncated 300 bytes"));
+    assert!(out.ends_with(&"Z".repeat(50)));
+
+    // Small file copies unchanged
+    let small = dir.path().join("small.log");
+    let small_copy = dir.path().join("small-copy.log");
+    fs::write(&small, "hello").unwrap();
+    copy_log_capped(&small, &small_copy, 100).unwrap();
+    assert_eq!(fs::read_to_string(&small_copy).unwrap(), "hello");
+
+    // 2. parse_player_log_errors works on the real 1.7 Waylith fixture and 1.6 Unity lines
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures");
+    let err_raw = fs::read_to_string(fixtures.join("player17-erroring.log")).unwrap();
+    let parsed_17 = parse_player_log_errors(&err_raw);
+    let grouped_17 = group_errors(&parsed_17);
+    assert!(!grouped_17.is_empty());
+    assert!(
+        grouped_17
+            .iter()
+            .any(|g| g.headline().contains("Harmony")
+                || g.headline().contains("rimbisectNoSuchField"))
+    );
+
+    let unity_log = "Mono path[0] = 'foo'\nXML error: <badField>1</badField> doesn't correspond to any field in type ThingDef\nSystem.NullReferenceException: Object reference not set\n  at MyMod.Foo.Bar ()\n";
+    let grouped_16 = group_errors(&parse_player_log_errors(unity_log));
+    assert_eq!(grouped_16.len(), 2);
+    assert_eq!(
+        suggested_match_text("XML error: <badField>1</badField> doesn't correspond"),
+        "<badField>1</badField> doesn't correspond"
+    );
+
+    // 3. LoadOrder::diagnostics reports outdated supportedVersions and soft load-order inversions
+    let mut order = make_order(3, &[]);
+    order.mods.get_mut("m00").unwrap().supported_versions = vec!["1.5".to_string()];
+    order
+        .mods
+        .get_mut("m00")
+        .unwrap()
+        .load_after
+        .push("m02".to_string());
+    order
+        .mods
+        .get_mut("m02")
+        .unwrap()
+        .load_before
+        .push("m00".to_string());
+    let diags = order.diagnostics("1.7");
+    assert!(diags.iter().any(|d| d.contains("supportedVersions 1.5")));
+    assert!(diags.iter().any(|d| d.contains("declares loadAfter")));
+    assert_eq!(
+        diags
+            .iter()
+            .filter(|d| d.contains("loadAfter") || d.contains("loadBefore"))
+            .count(),
+        1
+    );
+
+    // 4. list_runs and clean_runs keep unfinished runs and newest N finished runs
+    let runs_dir = dir.path().join("runs");
+    let mk = |name: &str, finished: bool, status: &str| {
+        let p = runs_dir.join(name);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(
+            p.join("run.json"),
+            serde_json::to_string(&json!({
+                "started": "2027-01-01T00:00:00",
+                "finished": finished,
+                "status": status,
+                "args": {},
+                "mods": {},
+                "game": "1.7",
+                "changed": null,
+                "changedSince": null
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        p
+    };
+    let old_fin = mk("2027-01-01_00-00-01", true, "found");
+    let mid_fin = mk("2027-01-01_00-00-02", true, "found");
+    let new_fin = mk("2027-01-01_00-00-03", true, "found");
+    let active = mk("2027-01-01_00-00-00", false, "unfinished");
+
+    assert_eq!(list_runs(&runs_dir).len(), 4);
+    let preview = clean_runs(&runs_dir, 2, true).unwrap();
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].name, "2027-01-01_00-00-01");
+    assert!(old_fin.exists());
+
+    let deleted = clean_runs(&runs_dir, 2, false).unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert!(!old_fin.exists());
+    assert!(mid_fin.exists());
+    assert!(new_fin.exists());
+    assert!(active.exists());
 }

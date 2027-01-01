@@ -302,10 +302,7 @@ impl LoadOrder {
         }
 
         for pid in &lo.order {
-            let base = match pid.strip_suffix(STEAM_POSTFIX) {
-                Some(stripped) if lo.mods.contains_key(stripped) => stripped.to_string(),
-                _ => pid.clone(),
-            };
+            let base = lo.strip_steam_if_local(pid).to_string();
             lo.by_base_id.entry(base).or_default().push(pid.clone());
         }
 
@@ -333,6 +330,13 @@ impl LoadOrder {
         }
 
         Ok(lo)
+    }
+
+    fn strip_steam_if_local<'a>(&'a self, pid: &'a str) -> &'a str {
+        match pid.strip_suffix(STEAM_POSTFIX) {
+            Some(stripped) if self.mods.contains_key(stripped) => stripped,
+            _ => pid,
+        }
     }
 
     pub fn providers(&self, dep: &Dependency) -> Vec<String> {
@@ -428,6 +432,65 @@ impl LoadOrder {
             .collect()
     }
 
+    /// Non-blocking diagnostics for `rimbisect mods`: outdated supportedVersions and soft load-order inversions.
+    pub fn diagnostics(&self, short_version: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let pos: HashMap<&str, usize> = self
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, pid)| (pid.as_str(), i))
+            .collect();
+        let mut seen_order = HashSet::new();
+
+        for pid in &self.order {
+            let m = &self.mods[pid];
+            if !m.official
+                && !m.supported_versions.is_empty()
+                && !m.supported_versions.iter().any(|v| v == short_version)
+            {
+                let label = self.spelling.get(pid).map(String::as_str).unwrap_or(pid);
+                out.push(format!(
+                    "{} ({label}) lists supportedVersions {} (game is {short_version})",
+                    m.name,
+                    m.supported_versions.join(", ")
+                ));
+            }
+            let my_pos = pos[pid.as_str()];
+            for target in &m.load_after {
+                if let Some(actives) = self.by_base_id.get(target) {
+                    for active in actives {
+                        if active != pid
+                            && pos[active.as_str()] > my_pos
+                            && seen_order.insert((pid.clone(), active.clone()))
+                        {
+                            out.push(format!(
+                                "{} ({}) declares loadAfter {} ({}), but loads before it",
+                                m.name, pid, self.mods[active].name, active
+                            ));
+                        }
+                    }
+                }
+            }
+            for target in &m.load_before {
+                if let Some(actives) = self.by_base_id.get(target) {
+                    for active in actives {
+                        if active != pid
+                            && pos[active.as_str()] < my_pos
+                            && seen_order.insert((active.clone(), pid.clone()))
+                        {
+                            out.push(format!(
+                                "{} ({}) declares loadBefore {} ({}), but loads after it",
+                                m.name, pid, self.mods[active].name, active
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Player's order filtered to closure(ids, excluded), with the probe last.
     pub fn trial_list<I, S>(&self, ids: I, excluded: &HashSet<String>) -> Vec<String>
     where
@@ -521,8 +584,42 @@ pub struct OrderFix {
     pub failing_order: Vec<String>,
     pub passing_order: Vec<String>,
     pub rules: Vec<(String, String)>,
+    pub conflicts: Vec<String>,
     pub xml: String,
     pub trials: usize,
+}
+
+fn rule_conflicts(order: &LoadOrder, rules: &[(String, String)]) -> Vec<String> {
+    let mut conflicts = Vec::new();
+    for (m, after_m) in rules {
+        let m_label = order.spelling.get(m).map(String::as_str).unwrap_or(m);
+        let after_label = order
+            .spelling
+            .get(after_m)
+            .map(String::as_str)
+            .unwrap_or(after_m);
+        let m_base = order.strip_steam_if_local(m);
+        let after_base = order.strip_steam_if_local(after_m);
+        if order.mods.get(m).is_some_and(|info| {
+            info.load_before
+                .iter()
+                .any(|x| x == after_m || x == after_base)
+        }) {
+            conflicts.push(format!(
+                "{m_label} declares <loadBefore>{after_label}</loadBefore>"
+            ));
+        }
+        if order
+            .mods
+            .get(after_m)
+            .is_some_and(|info| info.load_after.iter().any(|x| x == m || x == m_base))
+        {
+            conflicts.push(format!(
+                "{after_label} declares <loadAfter>{m_label}</loadAfter>"
+            ));
+        }
+    }
+    conflicts
 }
 
 /// Apply `(mod, after_mod)` loadAfter constraints to `base_order`, keeping items as close to
@@ -741,11 +838,13 @@ where
         }
     }
 
+    let conflicts = rule_conflicts(order, &rules);
     let xml = format_load_after_xml(&rules, Some(&order.spelling));
     Ok(Some(OrderFix {
         failing_order: orig,
         passing_order: passing,
         rules,
+        conflicts,
         xml,
         trials,
     }))

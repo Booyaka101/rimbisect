@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +33,8 @@ pub const FALLBACK_LINES: [&str; 2] = [
 
 pub const AUTOSTART: &str = "autostart.rws";
 pub const SETTINGS_FOLDERS: [&str; 1] = ["HugsLib"];
+/// Cap copied Waylith Player.log snapshots so frame-loop floods cannot exhaust disk space.
+pub const MAX_LOG_COPY_BYTES: u64 = 64 * 1024 * 1024;
 
 const PREF_OVERRIDES: [(&str, &str); 6] = [
     ("runInBackground", "True"),
@@ -810,7 +812,7 @@ impl Launcher for GameLauncher {
         }
 
         if let Some(ref plog) = self.player_log {
-            if fs::copy(plog, &log_path).is_err() {
+            if copy_log_capped(plog, &log_path, MAX_LOG_COPY_BYTES).is_err() {
                 trial.log = Some(plog.to_string_lossy().into_owned());
             }
         }
@@ -891,6 +893,29 @@ fn clip_multiline(text: &str, max_lines: usize) -> String {
         .map(|l| l.chars().take(300).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Copy `src` to `dst`, keeping head + tail halves with a marker if `src` exceeds `max_bytes`.
+pub fn copy_log_capped(src: &Path, dst: &Path, max_bytes: u64) -> std::io::Result<()> {
+    let size = fs::metadata(src)?.len();
+    if size <= max_bytes {
+        fs::copy(src, dst)?;
+        return Ok(());
+    }
+    let half = max_bytes / 2;
+    let mut reader = File::open(src)?;
+    let mut writer = File::create(dst)?;
+    let mut head = vec![0u8; half as usize];
+    reader.read_exact(&mut head)?;
+    writer.write_all(&head)?;
+    let omitted = size.saturating_sub(half * 2);
+    writeln!(
+        writer,
+        "\n[... rimbisect truncated {omitted} bytes from oversized log ({size} bytes total) ...]\n"
+    )?;
+    reader.seek(SeekFrom::Start(size.saturating_sub(half)))?;
+    std::io::copy(&mut reader, &mut writer)?;
+    Ok(())
 }
 
 pub fn round1(v: f64) -> f64 {
